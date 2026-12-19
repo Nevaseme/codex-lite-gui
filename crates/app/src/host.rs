@@ -957,11 +957,19 @@ impl LocalHost {
         let path = self.home.join(".codex-global-state.json");
         let contents = match fs::read(&path) {
             Ok(contents) => contents,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
             Err(error) => return Err(error).context("read original sidebar project state"),
         };
-        let state: Value =
+        let mut state: Value =
             serde_json::from_slice(&contents).context("decode original sidebar project state")?;
+        if cfg!(windows) && !cfg!(test) {
+            if let Ok(bytes) = fs::read(self.home.join(".codex-lite-state.json")) {
+                let overlay: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
+                if let Some(map) = state.as_object_mut() {
+                    map.extend(overlay);
+                }
+            }
+        }
         ensure!(
             state.is_object(),
             "original sidebar project state must be an object"
@@ -1002,8 +1010,39 @@ impl LocalHost {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.home.join(".codex-global-state.lock"))?;
+            .open(self.home.join(if cfg!(windows) && !cfg!(test) {
+                ".codex-lite-state.lock"
+            } else {
+                ".codex-global-state.lock"
+            }))?;
         lock.lock()?;
+        if cfg!(windows) && !cfg!(test) {
+            let path = self.home.join(".codex-lite-state.json");
+            let mut overlay: serde_json::Map<String, Value> = match fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+                Err(e) => return Err(e.into()),
+            };
+            let before = self.read_global_state()?;
+            let mut state = before.clone();
+            if update(&mut state)? {
+                for (k, v) in state.as_object().context("invalid sidebar state")? {
+                    if before.get(k) != Some(v) {
+                        overlay.insert(k.clone(), v.clone());
+                    }
+                }
+                for k in before.as_object().unwrap().keys() {
+                    if state.get(k).is_none() {
+                        overlay.insert(k.clone(), Value::Null);
+                    }
+                }
+                let mut file = tempfile::NamedTempFile::new_in(&self.home)?;
+                serde_json::to_writer(&mut file, &overlay)?;
+                file.as_file().sync_all()?;
+                file.persist(path)?;
+            }
+            return Ok(());
+        }
         let path = self.home.join(".codex-global-state.json");
         let mut state: Value = match fs::read(&path) {
             Ok(contents) => serde_json::from_slice(&contents)?,

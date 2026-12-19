@@ -86,6 +86,8 @@ pub(super) fn hide(window: &Window) -> bool {
 }
 
 pub(super) fn show(window: &Window, focus: bool) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    crate::windows_lite::show(window);
     #[cfg(target_os = "macos")]
     if native::with_window(window, |window| unsafe {
         let minimized: bool = objc2::msg_send![window, isMiniaturized];

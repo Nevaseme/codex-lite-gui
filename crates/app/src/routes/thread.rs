@@ -35,8 +35,26 @@ pub(crate) async fn load_thread(
     let settings = if resume {
         let mut params = resume_params(this, id, cx).await?;
         params["excludeTurns"] = json!(true);
-        let response = bridge.request::<_, Value>("thread/resume", params).await?;
-        Some(resumed_settings(response, id)?)
+        match bridge.request::<_, Value>("thread/resume", params).await {
+            Ok(response) => Some(resumed_settings(response, id)?),
+            Err(e)
+                if e.downcast_ref::<bridge::RpcError>()
+                    .is_some_and(|e| e.code == -32600) =>
+            {
+                // Never take a write lock away from the other client. send_inner calls
+                // resume_if again, so a stale view cannot write to an unowned thread.
+                let _ = this.update(cx, |root, cx| {
+                    root.toast(
+                        Toast::danger(
+                            "現在は閲覧のみです。ほかのアプリでの作業終了後に再度開いてください。",
+                        ),
+                        cx,
+                    )
+                });
+                None
+            }
+            Err(e) => return Err(e),
+        }
     } else {
         None
     };
@@ -104,10 +122,14 @@ pub(crate) fn forked_thread(mut response: Value) -> Result<(Thread, RendererStat
 
 fn resumed_settings(mut response: Value, id: &str) -> Result<RendererState> {
     ensure!(response["thread"]["id"] == id, "resumed a different thread");
-    let mode = response
-        .get_mut("collaborationMode")
-        .context("missing resumed model settings")?
-        .take();
+    let mode = if response["collaborationMode"].is_null() {
+        // CLI 0.146 returns these fields directly. Keep the server's permission policy.
+        json!({"mode":"default","settings":{
+            "model":response["model"], "reasoning_effort":response["reasoningEffort"]
+        }})
+    } else {
+        response["collaborationMode"].take()
+    };
     run_settings(&response, mode)
 }
 
@@ -418,6 +440,21 @@ mod tests {
                 "settings": {"model": "gpt-6.1-sol", "reasoning_effort": null}
             }
         })
+    }
+
+    #[test]
+    fn resumed_state_accepts_the_cli_0146_shape() {
+        let mut v = response();
+        v.as_object_mut().unwrap().remove("collaborationMode");
+        v["model"] = json!("test-model");
+        v["reasoningEffort"] = json!("high");
+        let state = resumed_settings(v, "thread-a").unwrap();
+        assert_eq!(state.permission, Permission::Ask);
+        assert_eq!(state.collaboration_mode["settings"]["model"], "test-model");
+        assert_eq!(
+            state.collaboration_mode["settings"]["reasoning_effort"],
+            "high"
+        );
     }
 
     #[test]

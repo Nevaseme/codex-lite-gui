@@ -96,6 +96,8 @@ mod voice;
 mod voice_chat;
 mod window_shell;
 pub mod windows;
+#[cfg(windows)]
+mod windows_lite;
 
 use anyhow::{Context as _, Result, ensure};
 use async_channel::Receiver;
@@ -389,7 +391,9 @@ impl State {
                 route: Route::SelectWorkspace,
                 ..Self::default()
             });
-        if !matches!(state.route, Route::SelectWorkspace | Route::Onboarding(_)) {
+        if !matches!(state.route, Route::SelectWorkspace | Route::Onboarding(_))
+            && !(cfg!(windows) && matches!(state.route, Route::Thread(_)))
+        {
             state.route = Route::Home;
         }
         Self {

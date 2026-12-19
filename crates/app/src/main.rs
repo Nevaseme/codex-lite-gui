@@ -1,4 +1,5 @@
 //! Starts the backend and opens the primary native window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use app::State;
 use gpui::{

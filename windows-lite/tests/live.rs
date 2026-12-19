@@ -52,7 +52,7 @@ fn live() {
             let mut stream = BufReader::new(UnixStream::connect(&path).unwrap());
             stream
                 .get_ref()
-                .set_read_timeout(Some(Duration::from_secs(30)))
+                .set_read_timeout(Some(Duration::from_secs(90)))
                 .unwrap();
             let init = call(&mut stream, 1, "initialize", json!({}));
             assert!(init["userAgent"].is_string() && init["platformOs"].is_string());
@@ -69,7 +69,25 @@ fn live() {
                 );
                 let models = call(&mut stream, 4, "model/list", json!({}));
                 println!("Models: {:?}", models["data"].as_array().map(Vec::len));
-                let servers = call(&mut stream, 5, "mcpServerStatus/list", json!({}));
+                let probe = std::env::var_os("CODEX_LITE_PROBE_TOOLS").is_some();
+                let test_id = if probe {
+                    let start = call(
+                        &mut stream,
+                        11,
+                        "thread/start",
+                        json!({"ephemeral":true,"sandbox":"read-only","cwd":workspace,"approvalPolicy":"never"}),
+                    );
+                    assert!(start["thread"]["id"].is_string());
+                    start["thread"]["id"].clone()
+                } else {
+                    Value::Null
+                };
+                let servers = call(
+                    &mut stream,
+                    5,
+                    "mcpServerStatus/list",
+                    json!({"threadId":test_id}),
+                );
                 for search in ["kiro", "context7", "windows"] {
                     let names: Vec<_> = servers["data"]
                         .as_array()
@@ -79,6 +97,51 @@ fn live() {
                         .filter(|name| name.to_lowercase().contains(search))
                         .collect();
                     println!("{search} MCP: {}", names.len());
+                    for server in servers["data"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|v| v["name"].as_str().is_some_and(|n| names.contains(&n)))
+                    {
+                        let keys: Vec<_> = server["tools"]
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|t| t.keys())
+                            .filter(|key| {
+                                search != "windows"
+                                    || key.contains("status")
+                                    || key.contains("version")
+                                    || key.contains("health")
+                            })
+                            .take(30)
+                            .collect();
+                        println!("Available methods: {:?}", keys);
+                        if probe {
+                            for (name, args) in [
+                                (
+                                    "resolve-library-id",
+                                    json!({"libraryName":"Rust","query":"Rust standard library"}),
+                                ),
+                                ("kiro_status", json!({})),
+                                ("health", json!({})),
+                                ("version", json!({})),
+                            ] {
+                                if !server["tools"][name].is_object() {
+                                    continue;
+                                }
+                                let r = call(
+                                    &mut stream,
+                                    12,
+                                    "mcpServer/tool/call",
+                                    json!({"threadId":test_id,"server":server["name"],"tool":name,"arguments":args}),
+                                );
+                                println!(
+                                    "Read-only call {name}: {}",
+                                    r["content"].is_array() && r["isError"] != true
+                                );
+                            }
+                        }
+                    }
                 }
                 let remote = call(&mut stream, 6, "remoteControl/status/read", json!({}));
                 println!("Remote: {}", remote["status"]);

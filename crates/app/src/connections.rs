@@ -769,7 +769,8 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
                                             } else {
                                                 mobile::SetupStep::Ready
                                             });
-                                            start_pairing = true;
+                                            // Merely viewing mobile settings must not create a new pairing code.
+                                            start_pairing = !cfg!(windows);
                                         }
                                         state.status = Some(status);
                                         state.clients = Some(clients);
@@ -787,7 +788,9 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
                             let enabled = status.status == Status::Connected;
                             state.status = Some(status);
                             state.pairing = None;
-                            start_pairing = enabled && current_mobile.is_some();
+                            start_pairing = enabled
+                                && current_mobile.is_some()
+                                && state.clients.as_ref().is_none_or(Vec::is_empty);
                         }
                         Update::Pairing(pairing, before) => {
                             state.pairing = Some(pairing.clone());

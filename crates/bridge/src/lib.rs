@@ -289,9 +289,26 @@ impl Bridge {
         write: impl Write + Send + 'static,
         child: Option<Child>,
     ) -> (Bridge, Receiver<Event>) {
+        let live = child.is_some();
+        Self::from_transport(read, write, child, live)
+    }
+
+    /// A persistent local server outlives this connection. Report EOF so Retry works.
+    pub fn from_live_io(
+        read: impl Read + Send + 'static,
+        write: impl Write + Send + 'static,
+    ) -> (Bridge, Receiver<Event>) {
+        Self::from_transport(read, write, None, true)
+    }
+
+    fn from_transport(
+        read: impl Read + Send + 'static,
+        write: impl Write + Send + 'static,
+        child: Option<Child>,
+        spawned: bool,
+    ) -> (Bridge, Receiver<Event>) {
         let (sink, events) = Sink::new();
         let listener = sink.clone();
-        let spawned = child.is_some();
         std::thread::spawn(move || {
             read_loop(BufReader::new(read), &listener);
             if spawned {

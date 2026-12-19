@@ -1,0 +1,33 @@
+[CmdletBinding()]
+param([int]$Jobs=2)
+$ErrorActionPreference='Stop'
+$root=Split-Path -Parent $PSScriptRoot
+$tools=Join-Path (Split-Path -Parent $root) 'codex-tools'
+if(Test-Path "$tools\cargo\bin\cargo.exe"){
+    $env:RUSTUP_HOME=Join-Path $tools rustup
+    $env:CARGO_HOME=Join-Path $tools cargo
+    $env:PATH="$env:CARGO_HOME\bin;$env:PATH"
+}
+$env:CARGO_BUILD_JOBS=$Jobs.ToString()
+$env:CARGO_INCREMENTAL='0'
+$env:CARGO_PROFILE_DEV_DEBUG='0'
+$env:CARGO_PROFILE_TEST_DEBUG='0'
+$release=Join-Path $root 'target\windows-lite'
+Push-Location $root
+try{
+    cargo build --locked --release -p app --target x86_64-pc-windows-msvc
+    if($LASTEXITCODE -ne 0){throw 'GUI build failed'}
+    Push-Location $PSScriptRoot
+    try{
+        $previous=$env:CARGO_HOME
+        if(Test-Path "$tools\lite-cargo"){$env:CARGO_HOME="$tools\lite-cargo"}
+        cargo test --locked --release
+        if($LASTEXITCODE -ne 0){throw 'Session tests failed'}
+        cargo build --release --locked
+        if($LASTEXITCODE -ne 0){throw 'Session build failed'}
+    }finally{$env:CARGO_HOME=$previous;Pop-Location}
+    New-Item -ItemType Directory -Force -Path $release | Out-Null
+    Copy-Item -LiteralPath "$root\target\x86_64-pc-windows-msvc\release\codex-gpui.exe" -Destination "$release\codex-lite-gui.exe"
+    Copy-Item -LiteralPath "$PSScriptRoot\target\release\codex-session.exe","$PSScriptRoot\Mobile.ps1","$PSScriptRoot\Measure.ps1","$root\LICENSE" -Destination $release
+    Write-Host "Ready: $release\codex-lite-gui.exe"
+}finally{Pop-Location}

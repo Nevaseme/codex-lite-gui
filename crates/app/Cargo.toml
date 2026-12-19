@@ -66,6 +66,8 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 uds_windows = "1.2.1"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61.2", features = ["Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1.1.5", features = ["fs"] }

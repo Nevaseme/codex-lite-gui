@@ -1606,6 +1606,18 @@ impl SettingsPane {
                             cx,
                         ),
                     ),
+                    #[cfg(windows)]
+                    row(
+                        "最後の画面を閉じたとき",
+                        Some("バックエンドのみを選ぶと画面のメモリを解放し、作業を継続します"),
+                        self.segmented(
+                            "host.lite-close",
+                            "backend",
+                            &[("tray", "トレイ常駐"), ("backend", "バックエンドのみ"), ("quit", "完全終了")],
+                            t, window, cx,
+                        ),
+                    ),
+                    #[cfg(not(windows))]
                     row(
                         "Show in menu bar",
                         Some("Keep ChatGPT in the macOS menu bar when the main window is closed"),

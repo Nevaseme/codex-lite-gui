@@ -387,6 +387,18 @@ pub fn allow_close(window: &mut Window, cx: &mut App) -> bool {
     let Some(entry) = windows.entries.get(&id) else {
         return true;
     };
+    #[cfg(windows)]
+    if !qa::ENABLED
+        && entry.kind == Kind::Primary
+        && windows
+            .entries
+            .values()
+            .filter(|e| e.kind == Kind::Primary)
+            .count()
+            == 1
+    {
+        return crate::windows_lite::close(window, cx);
+    }
     let retain = entry.kind.retained()
         || (cfg!(target_os = "macos")
             && entry.kind == Kind::Primary
@@ -553,6 +565,10 @@ pub(crate) fn connect(cwd: &Path) -> Result<(Bridge, Receiver<Event>)> {
         command.current_dir(cwd);
         Bridge::spawn_acp(command)
     } else {
+        #[cfg(windows)]
+        if !qa::ENABLED {
+            return crate::windows_lite::connect(cwd);
+        }
         let mut command = crate::host::app_server_command();
         qa::configure_command(&mut command)?;
         command.current_dir(cwd);
@@ -586,6 +602,8 @@ fn open_primary_with_presentation(
         Kind::Primary,
         if qa::ENABLED {
             "Codex GPUI QA"
+        } else if cfg!(windows) {
+            "Codex Lite GUI"
         } else {
             "Codex"
         },

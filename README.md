@@ -1,109 +1,49 @@
-<p align="center"><b>English</b> · <a href="README.ar.md">العربية</a> · <a href="README.zh-CN.md">中文</a> · <a href="README.fr.md">Français</a> · <a href="README.ru.md">Русский</a> · <a href="README.es.md">Español</a></p>
+# Codex Lite GUI
 
-<h1 align="center">🦀 codex-gpui</h1>
+Windows 11 x64 向けの軽量な Codex クライアント。Rust と GPUI で画面を描画し、既存の Codex CLI で会話を実行します。非公式の個人用開発版です。
 
-<div align="center">
+## 使い方
 
-**A native, fast, lightweight Codex Desktop in Rust for macOS and Linux, built with GPUI.**
+1. 既存の Codex CLI にログインしたまま、PowerShell 7 で `./windows-lite/Build.ps1` を実行します。Rust と Visual Studio の C++ ビルド環境が必要です。
+2. `target/windows-lite/codex-lite-gui.exe` を開き、作業フォルダーを選びます。`codex-session.exe` は同じ場所に置きます。
+3. 設定の「General」で「最後の画面を閉じたとき」を選びます。
 
-[![CI](https://img.shields.io/github/actions/workflow/status/i098/codex-gpui/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/i098/codex-gpui/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/i098/codex-gpui?style=for-the-badge&logo=github&label=&color=blue)](https://github.com/i098/codex-gpui/releases/latest)
-[![License: MIT](https://img.shields.io/badge/MIT-teal?style=for-the-badge)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/i098/codex-gpui?style=for-the-badge&logo=github&color=orange)](https://github.com/i098/codex-gpui/stargazers)
+| 動作 | 画面 | 作業の継続 | 再開 |
+|---|---|---|---|
+| トレイ常駐 | 非表示 | 継続 | トレイのアイコン |
+| バックエンドのみ（初期値） | GUIプロセス終了 | 継続 | アプリをもう一度起動 |
+| 完全終了 | 終了 | 中断前に確認 | アプリをもう一度起動 |
 
-[Install](https://github.com/i098/codex-gpui/releases/latest) · [Docs](#more-docs) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
+バックエンドの状態は `./codex-session.exe status` で確認できます。画面を閉じた後の `./codex-session.exe quit` は処理中や承認待ちには終了を拒否します。OS起動時の自動起動は追加しません。
 
-</div>
+## Windows版の構成
 
-codex-gpui is an open-source Rust port of the Codex section of the macOS ChatGPT app. It is for people who want a small, quick desktop client for OpenAI Codex. The app is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) and drives the real `codex app-server` over stdio, the same JSON-RPC transport that the original uses.
+- [Windowsシェルとの連携](crates/app/src/windows_lite.rs) がタスクトレイ、再表示、終了時の確認を担当します。
+- [セッション管理](windows-lite/src/relay.rs) が同一ユーザーのローカルソケットを通じて複数の画面を一つの Codex App Server につなぎます。重複した応答を破棄し、再接続時は未回答の要求を引き渡します。
+- [履歴の読み込み](crates/app/src/routes/thread.rs) は CLI 0.146 系の応答形式にも対応します。公式版との会話の引き継ぎは前の作業の完了後に行ってください。書き込み権の解放まで待つ場合があります。
+- ログイン、MCP、スキルは従来の Codex 環境を利用します。既定の CLI が別の場所にある場合は `CODEX_BIN` に実行ファイルの絶対パスを指定します。Windows版専用のサイドバー変更は `.codex-lite-state.json` に分けています。
 
-The goal is pixel parity with the original: the same layout, text, colors and icons, device pixel for device pixel.
+## スマホからの利用
 
-## Features
+ChatGPTアプリのリモート操作は既存のペアリングを維持しています。Rust版単独での接続は検証中です。公式アプリ経由で操作する場合は公式版を起動したままにします。
 
-- **[Pixel parity](docs/parity.md):** a harness renders each screen headless and compares it with the original renderer; the page lists what is and is not proven.
-- **[Real Codex backend](docs/architecture.md):** the app talks to `codex app-server` and does not reimplement Codex.
-- **[Full feature set](docs/features.md):** computer use, SSH, terminals, skills, connectors, ACP, cloud transport, sign-in, onboarding and the Security workbench.
-- **[Menus and native links](docs/interaction.md):** permission menus, command-menu actions and deep links.
-- **[In-app updates](docs/release.md):** release bundles, update policy and versions.
-- **Small and quick:** it starts in 0.2 to 1.4 s and idles at 155 MB of memory (see [Performance](#performance)).
+[スマホ用Web画面](windows-lite/src/mobile.rs)は明示的に有効化した場合に限り、Tailscale Serve経由で自分の端末1台から利用できます。実機試験中の機能です。既存のServe設定があれば自動変更しません。公式版の会話一覧や認証ファイルを公開しません。
 
-## Quick start
-
-### What is codex
-
-`codex` is the open-source [OpenAI Codex CLI](https://github.com/openai/codex). codex-gpui is a front end for it: the app starts `codex app-server` and shows what it returns. You need a `codex` binary, and you sign in with your ChatGPT account or an API key (run `codex` once and choose **Sign in with ChatGPT**).
-
-Install `codex` with one of these commands (from the [Codex CLI README](https://github.com/openai/codex#installing-and-running-codex-cli)):
-
-```sh
-npm install -g @openai/codex          # npm
-brew install --cask codex             # Homebrew
-curl -fsSL https://chatgpt.com/codex/install.sh | sh   # macOS and Linux installer
+```powershell
+# ビルドしたフォルダーで、自分の端末名とIPを確認
+./Mobile.ps1
+# 対象のスマホと作業フォルダーを明示
+./Mobile.ps1 -Phone <Tailscale-IP> -Folder <作業フォルダー>
 ```
 
-The app uses the first `codex` that it finds, in this order:
+表示されたHTTPSアドレスをスマホで開いて1時間有効のキーを入力します。専用の新しい会話を読み取り専用のサンドボックスで始めます。PCでの確認が必要な操作もあります。終了時はコンソールで Ctrl+C を押します。
 
-1. the file that `$CODEX_BIN` names;
-2. on macOS, the copy in the ChatGPT app (`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`);
-3. `codex` on your `PATH`.
+## 検証
 
-### Supported platforms
+- バックエンドのテストは `cargo test --locked --release --manifest-path windows-lite/Cargo.toml` で実行します。
+- [Windowsでの動作試験](windows-lite/tests/Windows.ps1)では一時プロファイルで終了動作を確認します。
+- [メモリ計測](windows-lite/Measure.ps1)は専用ワーキングセット、プライベートコミット、共有GPUメモリを区別します。公式版との比較は同一条件で行い、ビルド中や空の履歴での値は参考扱いにします。通常時のメモリ半減は目標です。
 
-| Platform | Release file | Status |
-| --- | --- | --- |
-| macOS, Apple silicon | `.dmg`, `.zip` | supported |
-| Linux, x86_64 | `AppImage`, `.deb` | supported |
-| Windows, x64 | `.msix` | built in CI (unit tests run) |
+## 出典
 
-Intel Macs and Linux on arm64 have no release file.
-
-### Option A: download
-
-Download the file for your platform from the [latest release](https://github.com/i098/codex-gpui/releases/latest), open it, and make sure that `codex` is installed (see above).
-
-### Option B: build from source
-
-Install [`rustup`](https://rustup.rs). The file `rust-toolchain.toml` pins Rust 1.98.1, so `rustup` installs that version on the first build. Then run:
-
-```sh
-cargo run -p app --release
-```
-
-Setup from a clean machine: [setup.md](setup.md). Requirements, flags, environment variables and tests: [Build and run](docs/build-and-run.md).
-
-## Performance
-
-codex-gpui starts in 1.4 s cold and 0.2 s warm, against 11.1 s and 9.3 s for the original. It idles at 155 MB of RSS, against 2 034 MB. The `.app` is 107 MB, against 1.9 GB. Full table and how to reproduce: [Performance](docs/performance.md).
-
-## How it works
-
-```mermaid
-flowchart LR
-    UI["codex-gpui window (GPUI)"] -->|"JSON-RPC over stdio"| S["codex app-server"]
-    S -->|"threads, items, notifications"| UI
-    R["Original renderer references"] -->|"pixel compare"| P["parity harness"]
-    UI --> P
-```
-
-The window sends requests to `codex app-server` and shows each item and notification that it returns. The parity harness renders the same screens and compares them with the original. See [Architecture](docs/architecture.md) for the crates and the data flow.
-
-## Repository layout
-
-- [`crates/`](crates/): the Rust workspace: `app` (binary), `bridge` (app-server client), `ui`, `theme`, `shapes`, `textsys` and `parity`.
-- [`docs/`](docs/): build, architecture, parity, features, release and flow documentation.
-- [`tools/`](tools/): reference capture, extraction and parity scripts.
-- [`refs/`](refs/): original-renderer reference screenshots and specs.
-- [`fixtures/`](fixtures/): recorded data for tests and the parity harness.
-- [`vendor/`](vendor/): vendored and forked third-party crates.
-- [`scripts/`](scripts/): helper scripts.
-- [`assets/`](assets/): bundled app assets.
-
-## More docs
-
-Start at the [documentation index](docs/README.md). Main pages: [Build and run](docs/build-and-run.md), [Features](docs/features.md), [Architecture](docs/architecture.md), [Parity](docs/parity.md), [Releases](docs/release.md).
-Project files: [Contributing](CONTRIBUTING.md), [Security](.github/SECURITY.md), [Code of conduct](CODE_OF_CONDUCT.md), [Changelog](CHANGELOG.md).
-
-## License
-
-MIT License: use, copy, modify and distribute the code with the license notice. See [LICENSE](LICENSE). Vendored and forked third-party code keeps its own license in its directory.
+[i098/codex-gpui](https://github.com/i098/codex-gpui/tree/68213fc341df2b7e23b0693d96f3916ecc6497c1) をベースにしています。[元のREADME](README.upstream.md)・[MITライセンス](LICENSE)。上流の配布用ワークフローは無効にしています。
