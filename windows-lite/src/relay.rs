@@ -64,7 +64,7 @@ impl Peer {
 struct Call {
     peer: usize,
     id: Value,
-    starts: bool,
+    starting_thread: Option<String>,
 }
 pub struct Hub {
     input: SyncSender<Value>,
@@ -72,6 +72,7 @@ pub struct Hub {
     calls: HashMap<u64, Call>,
     seq: u64,
     refreshed_skills: bool,
+    warming: Option<(u64, usize, Value)>,
     init: Option<Value>,
     pub ending: bool,
     pub active: HashMap<String, String>,
@@ -92,6 +93,7 @@ impl Hub {
             calls: HashMap::new(),
             seq: 0,
             refreshed_skills: false,
+            warming: None,
             init: None,
             ending: false,
             active: HashMap::new(),
@@ -115,7 +117,22 @@ impl Hub {
     }
     pub fn disconnect(&mut self, id: usize) {
         self.peers.remove(&id);
-        self.calls.retain(|_, call| call.peer != id || call.starts);
+        self.calls
+            .retain(|_, call| call.peer != id || call.starting_thread.is_some());
+        if self.warming.as_ref().is_some_and(|(_, p, _)| *p == id) {
+            self.warming = None;
+            self.refreshed_skills = false;
+        }
+    }
+    fn finish_warmup(&mut self, id: u64) -> bool {
+        if !self.warming.as_ref().is_some_and(|(key, _, _)| *key == id) {
+            return false;
+        }
+        let (_, peer, request) = self.warming.take().unwrap();
+        if !self.request(peer, request) {
+            self.disconnect(peer);
+        }
+        true
     }
     fn broadcast(&mut self, v: &Value) {
         if !self.peers.values().any(|p| p.live) {
@@ -133,9 +150,22 @@ impl Hub {
                 && let Ok(id) = id.get().parse::<u64>()
                 && id != 0
             {
-                if let Some(call) = self.calls.remove(&id)
-                    && let Some(peer) = self.peers.get(&call.peer)
-                {
+                if self.finish_warmup(id) {
+                    return;
+                }
+                if let Some(call) = self.calls.remove(&id) {
+                    // A window can disappear after the reply but before turn/started.
+                    // Never allow an idle quit during this gap, even with no UI.
+                    if let Some(thread) = call.starting_thread
+                        && let Ok(result) = serde_json::from_str::<Value>(raw.get())
+                        && result["turn"]["status"] == "inProgress"
+                        && let Some(turn) = result["turn"]["id"].as_str()
+                    {
+                        self.active.entry(thread).or_insert_with(|| turn.to_owned());
+                    }
+                    let Some(peer) = self.peers.get(&call.peer) else {
+                        return;
+                    };
                     let data =
                         Arc::new(format!("{{\"id\":{},\"result\":{}}}\n", call.id, raw.get()));
                     if !peer.queue(data) {
@@ -167,7 +197,9 @@ impl Hub {
         }
     }
     pub fn busy(&self) -> bool {
-        !self.waiting.is_empty() || !self.active.is_empty() || self.calls.values().any(|c| c.starts)
+        !self.waiting.is_empty()
+            || !self.active.is_empty()
+            || self.calls.values().any(|c| c.starting_thread.is_some())
     }
     pub fn control(&mut self, action: &str, arg: &Value) -> Value {
         match action {
@@ -214,11 +246,20 @@ impl Hub {
         if !p.live {
             return false;
         }
-        // A warm desktop plug-in cache can still be incomplete during the first
-        // app-server handshake. Refresh once, not for each newly opened window.
+        // The CLI may initially list only built-in skills. Resolve installed
+        // plug-ins before the first refresh, once per backend, including cold starts.
         if v["method"] == "skills/list" && !self.refreshed_skills && v["params"].is_object() {
             v["params"]["forceReload"] = Value::Bool(true);
             self.refreshed_skills = true;
+            if self.warming.is_none() && v["params"]["cwds"].is_array() {
+                self.seq += 1;
+                let prime = json!({"id":self.seq,"method":"plugin/installed",
+                    "params":{"cwds":v["params"]["cwds"]}});
+                if self.input.try_send(prime).is_ok() {
+                    self.warming = Some((self.seq, peer, v));
+                    return true;
+                }
+            }
         }
         if v.get("method").is_none() {
             let key = v["id"].to_string();
@@ -230,8 +271,20 @@ impl Hub {
         if v.get("id").is_some() {
             self.seq += 1;
             let id = std::mem::replace(&mut v["id"], json!(self.seq));
-            let starts = v["method"] == "turn/start";
-            self.calls.insert(self.seq, Call { peer, id, starts });
+            let starting_thread = (v["method"] == "turn/start").then(|| {
+                v["params"]["threadId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            });
+            self.calls.insert(
+                self.seq,
+                Call {
+                    peer,
+                    id,
+                    starting_thread,
+                },
+            );
         }
         let ticket = v["id"].as_u64();
         if self.input.try_send(v).is_err() {
@@ -254,6 +307,8 @@ impl Hub {
                         v["id"] = p.init.clone();
                         send(p, &v)
                     });
+                } else if self.finish_warmup(id) {
+                    // Older servers may reject plugin/installed. Still list skills.
                 } else if let Some(call) = self.calls.remove(&id)
                     && let Some(p) = self.peers.get(&call.peer)
                 {
@@ -273,10 +328,20 @@ impl Hub {
             match v["method"].as_str().unwrap_or_default() {
                 "turn/started" => {
                     if let Some(turn) = params["turn"]["id"].as_str() {
+                        for call in self.calls.values_mut() {
+                            if call.starting_thread.as_deref() == Some(thread) {
+                                call.starting_thread = None;
+                            }
+                        }
                         self.active.insert(thread.into(), turn.into());
                     }
                 }
                 "turn/completed" => {
+                    if let Some(id) = params["turn"]["id"].as_str() {
+                        self.waiting.retain(|_, req| {
+                            req["params"]["threadId"] != thread || req["params"]["turnId"] != id
+                        });
+                    }
                     if self.active.get(thread).map(String::as_str) == params["turn"]["id"].as_str()
                     {
                         self.active.remove(thread);
@@ -287,6 +352,10 @@ impl Hub {
                 }
                 "thread/closed" => {
                     self.active.remove(thread);
+                    self.waiting
+                        .retain(|_, req| req["params"]["threadId"] != thread);
+                    self.calls
+                        .retain(|_, call| call.starting_thread.as_deref() != Some(thread));
                 }
                 _ => {}
             }
@@ -322,10 +391,29 @@ mod tests {
                 p,
                 json!({"id":1,"method":"skills/list","params":{"cwds":["C:/work"]}}),
             );
+            if p == 1 {
+                let warmup = rx.recv().unwrap();
+                assert_eq!(warmup["method"], "plugin/installed");
+                h.line(&json!({"id":warmup["id"],"result":{}}).to_string());
+            }
             let request = rx.recv().unwrap();
+            assert_eq!(request["method"], "skills/list");
             assert_eq!(request["params"]["forceReload"] == true, p == 1);
             h.disconnect(p);
         }
+    }
+    #[test]
+    fn unsupported_plugin_listing_still_loads_skills() {
+        let (mut h, rx) = server();
+        let _client = client(&mut h, 1);
+        h.request(
+            1,
+            json!({"method":"skills/list","id":43,"params":{"cwds":["C:/work"]}}),
+        );
+        let prime = rx.recv().unwrap();
+        h.line(&json!({"id":prime["id"],"error":{"code":-32601}}).to_string());
+        assert_eq!(rx.recv().unwrap()["method"], "skills/list");
+        assert!(h.warming.is_none());
     }
     #[test]
     fn fast_path_retains_raw_payload_and_remaps_id() {
@@ -389,6 +477,64 @@ mod tests {
         h.incoming(json!({"id":j["id"],"result":"second"}));
         assert!(b.recv().unwrap().contains("second"));
         assert!(a.try_recv().is_err());
+    }
+    #[test]
+    fn detached_turn_keeps_work_alive_in_both_event_orders() {
+        for response_first in [false, true] {
+            let (mut h, rx) = server();
+            let _consumer = client(&mut h, 1);
+            assert!(h.request(
+                1,
+                json!({"id":1,"method":"turn/start","params":{"threadId":"t"}})
+            ));
+            let id = rx.recv().unwrap()["id"].clone();
+            h.disconnect(1);
+            assert!(h.busy());
+            let reply =
+                json!({"id":id,"result":{"turn":{"id":"a","status":"inProgress"}}}).to_string();
+            if response_first {
+                h.line(&reply);
+                assert_eq!(h.control("quit", &Value::Null)["ok"], false);
+            }
+            h.incoming(
+                json!({"method":"turn/started","params":{"threadId":"t","turn":{"id":"a"}}}),
+            );
+            assert!(h.busy());
+            h.incoming(
+                json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a"}}}),
+            );
+            if !response_first {
+                h.line(&reply);
+            }
+            assert!(!h.busy());
+            assert!(rx.try_recv().is_err());
+        }
+    }
+    #[test]
+    fn pending_requests_follow_the_correct_thread_and_are_not_replayed_after_close() {
+        let (mut h, rx) = server();
+        for (id, method) in [
+            "item/commandExecution/requestApproval",
+            "item/tool/requestUserInput",
+            "mcpServer/elicitation/request",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            h.incoming(json!({"id":id,"method":method,"params":{"threadId":"t","turnId":"a"}}));
+        }
+        for n in 1..=10 {
+            let ui = client(&mut h, n);
+            assert_eq!(ui.try_iter().count(), 3);
+            h.disconnect(n);
+        }
+        h.incoming(json!({"method":"thread/closed","params":{"threadId":"other"}}));
+        assert!(h.busy());
+        h.incoming(json!({"method":"thread/closed","params":{"threadId":"t"}}));
+        assert!(!h.busy());
+        assert!(client(&mut h, 11).try_recv().is_err());
+        assert!(!h.answer(json!({"id":1,"result":{}})));
+        assert!(rx.try_recv().is_err());
     }
     #[test]
     fn stale_completion_cannot_close_a_new_turn() {

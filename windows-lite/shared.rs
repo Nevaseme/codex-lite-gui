@@ -18,7 +18,14 @@ fn local() -> io::Result<PathBuf> {
 
 pub fn socket() -> io::Result<PathBuf> {
     let mut hash = DefaultHasher::new();
-    env::var_os("CODEX_HOME").hash(&mut hash);
+    // A launch from Explorer typically omits CODEX_HOME. A shell that explicitly
+    // sets the same directory must reconnect to that very same session.
+    let home = env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")))
+        .ok_or_else(|| io::Error::other("Codex home missing"))?;
+    home.canonicalize().unwrap_or(home).hash(&mut hash);
     // AF_UNIX only, in the user's private profile. Never use a shared temporary directory.
     Ok(local()?
         .join("CodexLite")

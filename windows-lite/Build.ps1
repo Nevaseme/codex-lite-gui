@@ -8,6 +8,10 @@ if(Test-Path "$tools\cargo\bin\cargo.exe"){
     $env:CARGO_HOME=Join-Path $tools cargo
     $env:PATH="$env:CARGO_HOME\bin;$env:PATH"
 }
+$cmake=Join-Path $env:ProgramFiles 'Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'
+if(!(Get-Command cmake.exe -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath "$cmake\cmake.exe")){
+    $env:PATH+=";$cmake"
+}
 $env:CARGO_BUILD_JOBS=$Jobs.ToString()
 $env:CARGO_INCREMENTAL='0'
 $env:CARGO_PROFILE_DEV_DEBUG='0'
@@ -28,6 +32,6 @@ try{
     }finally{$env:CARGO_HOME=$previous;Pop-Location}
     New-Item -ItemType Directory -Force -Path $release | Out-Null
     Copy-Item -LiteralPath "$root\target\x86_64-pc-windows-msvc\release\codex-gpui.exe" -Destination "$release\codex-lite-gui.exe"
-    Copy-Item -LiteralPath "$PSScriptRoot\target\release\codex-session.exe","$PSScriptRoot\Mobile.ps1","$PSScriptRoot\Measure.ps1","$root\LICENSE" -Destination $release
+    Copy-Item -LiteralPath "$PSScriptRoot\target\release\codex-session.exe","$PSScriptRoot\Mobile.ps1","$PSScriptRoot\Measure.ps1","$root\LICENSE","$root\README.md" -Destination $release
     Write-Host "Ready: $release\codex-lite-gui.exe"
 }finally{Pop-Location}

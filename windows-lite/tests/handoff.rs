@@ -1,4 +1,4 @@
-//! Optional live check. Uses a new test thread and two very short real model turns.
+//! Optional live checks. Run individually, never concurrently on one CODEX_HOME.
 #[path = "../shared.rs"]
 mod shared;
 use serde_json::{Value, json};
@@ -123,17 +123,27 @@ impl Engine {
         }
     }
     fn turn(&mut self, id: &str, text: &str) -> String {
-        let result = self.rpc(
-            "turn/start",
-            json!({"threadId":id,"input":[{"type":"text","text":text}]}),
-        );
+        self.turn_input(id, json!([{"type":"text","text":text}])).0
+    }
+    fn turn_input(&mut self, id: &str, input: Value) -> (String, String) {
+        let result = self.rpc("turn/start", json!({"threadId":id,"input":input}));
         let turn = result["turn"]["id"].as_str().unwrap().to_owned();
+        let mut reply = String::new();
         loop {
             let v = self.read();
             assert!(
                 v.get("id").is_none(),
                 "A human decision was requested; aborting the test"
             );
+            if v["method"] == "item/completed"
+                && v["params"]["turnId"] == turn
+                && v["params"]["item"]["type"] == "agentMessage"
+            {
+                reply = v["params"]["item"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+            }
             if v["method"] == "turn/completed" && v["params"]["turn"]["id"] == turn {
                 let status = &v["params"]["turn"]["status"];
                 assert_eq!(
@@ -151,8 +161,55 @@ impl Engine {
             }
         }
         thread::sleep(Duration::from_secs(1));
-        turn
+        (turn, reply)
     }
+}
+
+#[test]
+#[ignore = "uses a temporary skill and one ephemeral read-only model turn"]
+fn skill_smoke() {
+    let folder = std::path::PathBuf::from(
+        env::var_os("CODEX_LITE_EMPTY_DIR").expect("dedicated empty test directory"),
+    );
+    assert!(folder.is_absolute() && folder.read_dir().unwrap().next().is_none());
+    let dir = folder.join(".agents/skills/lite-smoke");
+    std::fs::create_dir_all(&dir).unwrap();
+    let skill = dir.join("SKILL.md");
+    let marker = format!("PASS{:016X}", getrandom::u64().unwrap());
+    std::fs::File::create_new(&skill).unwrap().write_all(
+        format!("---\nname: lite-smoke\ndescription: Return the unique marker for this offline skill selection check.\n---\nReply with only `{marker}`. Do not call tools or read any other file.\n").as_bytes()
+    ).unwrap();
+    let mut lite = Engine::open(true);
+    let account = lite.rpc("account/read", json!({"refreshToken":false}));
+    assert_eq!(
+        account["account"]["type"], "chatgpt",
+        "This test requires a ChatGPT account"
+    );
+    let catalog = lite.rpc("skills/list", json!({"cwds":[folder]}));
+    let entry = catalog["data"][0]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| {
+            v["name"] == "lite-smoke"
+                && v["path"].as_str().is_some_and(|p| {
+                    std::fs::canonicalize(p).ok() == std::fs::canonicalize(&skill).ok()
+                })
+        })
+        .expect("fixture skill not discovered");
+    let start = lite.rpc(
+        "thread/start",
+        json!({"cwd":folder,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never"}),
+    );
+    let (_,reply) = lite.turn_input(start["thread"]["id"].as_str().unwrap(),json!([
+        {"type":"text","text":"Run $lite-smoke. Reply with just the exact marker specified by the skill. Do not call tools."},
+        {"type":"skill","name":"lite-smoke","path":entry["path"]}
+    ]));
+    assert!(
+        reply.trim() == marker,
+        "Expected the marker that is only in SKILL.md"
+    );
+    println!("Verified skill discovery and execution in an ephemeral thread.");
 }
 #[test]
 #[ignore = "creates a new persistent test conversation and uses two model turns"]

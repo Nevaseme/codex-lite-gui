@@ -1,7 +1,11 @@
 # Exercises the Windows release in separated app and CLI profiles. No keyboard injection.
 [CmdletBinding()]
-param([string]$Bin,[ValidateSet('tray','backend','quit','original')][string]$Mode='backend',[int]$Cycles=1,[int]$IdleSeconds=5)
+param([string]$Bin,[ValidateSet('tray','backend','quit','original')][string]$Mode='backend',[int]$Cycles=1,[int]$IdleSeconds=5,[switch]$TraceMethods)
 $ErrorActionPreference='Stop'
+$originalEnvironment=@{}
+foreach($name in 'APPDATA','CODEX_HOME','CODEX_BIN','CODEX_GPUI_CWD','CODEX_LITE_TRACE_METHODS'){
+    $originalEnvironment[$name]=[Environment]::GetEnvironmentVariable($name,'Process')
+}
 $Bin=(Resolve-Path $Bin).Path
 $dir=Split-Path $Bin
 $agent=Join-Path $dir 'codex-session.exe'
@@ -57,13 +61,20 @@ function Start-TestWindow {
 }
 function Get-SessionStatus {& $agent status 2>$null | ConvertFrom-Json}
 $first=$null
+$p=$null
+$session=$null
 try{
+    if($TraceMethods -and $Mode -ne 'original'){
+        $env:CODEX_LITE_TRACE_METHODS='1'
+        $session=Start-Process -FilePath $agent -ArgumentList '--serve' -WindowStyle Hidden -WorkingDirectory $root -PassThru -RedirectStandardError "$root\methods.log"
+        Start-Sleep -Milliseconds 800
+    }
     for($i=1;$i -le $Cycles;$i++){
         $p=Start-TestWindow
         Start-Sleep -Seconds $IdleSeconds
         if($Mode -ne 'original'){
             $status=Get-SessionStatus
-            if(!$status.ready -or $status.clients -lt 1){throw 'The UI did not initialize the backend'}
+            if(!$status.ready -or $status.clients -ne 1){throw "Expected one connected UI ($status)"}
             if($first -and $first -ne $status.pid){throw 'Duplicate session detected'}
             $first=$status.pid
             Write-Host "Session $first, clients $($status.clients)"
@@ -82,12 +93,19 @@ try{
         if(!$p.WaitForExit(12000)){throw 'Window did not close'}
         Start-Sleep -Milliseconds 700
         if($Mode -eq 'backend'){
-            if((Get-SessionStatus).pid -ne $first){throw 'Session was lost'}
+            $status=Get-SessionStatus
+            if($status.pid -ne $first -or $status.clients -ne 0){throw 'Session was lost or UI remained connected'}
         }elseif($Mode -eq 'quit' -and (Get-Process -Id $first -ErrorAction SilentlyContinue)){throw 'Session still running'}
     }
     Write-Host "PASS $Mode"
 }finally{
-    if($p -and !$p.HasExited -and $p.Path -eq $Bin){$p.Kill($true);$p.WaitForExit()}
-    if(($Mode -ne 'original') -and (Test-Path $agent)){& $agent quit 2>$null | Out-Null}
-    $global:LASTEXITCODE=0
+    try {
+        if($p -and !$p.HasExited -and $p.Path -eq $Bin){$p.Kill($Mode -eq 'original');$p.WaitForExit()}
+        if(($Mode -ne 'original') -and (Test-Path $agent)){& $agent quit 2>$null | Out-Null}
+        if($TraceMethods -and $session){$null=$session.WaitForExit(3000);Get-Content -LiteralPath "$root\methods.log" -Tail 25}
+    }finally{
+        foreach($name in $originalEnvironment.Keys){
+            [Environment]::SetEnvironmentVariable($name,$originalEnvironment[$name],'Process')
+        }
+    }
 }

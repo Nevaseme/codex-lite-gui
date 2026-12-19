@@ -227,7 +227,9 @@ pub fn open<V: Render + 'static>(
         window_bounds: Some(bounds),
         titlebar: (!panel || spec.kind == Kind::Hud).then(|| TitlebarOptions {
             title: Some(spec.title.clone()),
-            appears_transparent: spec.kind != Kind::Secondary,
+            // Windows has no macOS traffic lights. Keep native caption buttons,
+            // resize borders, snap layouts and the standard system menu.
+            appears_transparent: !cfg!(windows) && spec.kind != Kind::Secondary,
             traffic_light_position: (spec.kind != Kind::Secondary).then(|| {
                 if spec.kind == Kind::Hud {
                     point(px(10.), px(10.))
@@ -246,15 +248,16 @@ pub fn open<V: Render + 'static>(
         is_resizable: resizable,
         is_minimizable: !panel,
         window_min_size: spec.kind.minimum(),
-        app_owns_titlebar_drag: !panel && spec.kind != Kind::Secondary,
+        app_owns_titlebar_drag: !cfg!(windows) && !panel && spec.kind != Kind::Secondary,
         window_background: if panel {
             gpui::WindowBackgroundAppearance::Transparent
         } else {
             gpui::WindowBackgroundAppearance::Opaque
         },
-        // Chromium animates visible unfocused windows at the display rate; GPUI's default
-        // caps them at 30 fps, and passive panels (Mini, overlays) never take focus.
-        inactive_frame_interval: None,
+        // A visible background chat still streams. Cap its redraws at 15 FPS
+        // without affecting the active editor or passive overlay controls.
+        inactive_frame_interval: (cfg!(windows) && !panel)
+            .then(|| std::time::Duration::from_millis(67)),
         ..Default::default()
     };
     let kind = spec.kind;

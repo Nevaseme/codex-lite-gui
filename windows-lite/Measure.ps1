@@ -7,7 +7,7 @@ if($Label -notmatch '^[a-zA-Z0-9_-]+$' -or $Seconds -lt 1 -or $Rounds -lt 1 -or 
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $file=Join-Path $OutputDirectory "$Label-$(Get-Date -Format yyyyMMdd-HHmmss).csv"
 function Read-ProcessUsage {
-    $all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,KernelModeTime,UserModeTime,PrivatePageCount
+    $all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,KernelModeTime,UserModeTime,PrivatePageCount,ExecutablePath
     $perf=Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Property IDProcess,WorkingSetPrivate
     $used=@{}
     foreach($p in $perf){$used[[int]$p.IDProcess]=[long]$p.WorkingSetPrivate}
@@ -16,11 +16,15 @@ function Read-ProcessUsage {
     foreach($p in $all){
         $id=[int]$p.ProcessId
         $stats[$id]=$p
-        if($p.Name -eq 'ChatGPT.exe'){$roots[$id]='Official'}
+        if($p.Name -eq 'ChatGPT.exe' -and $p.ExecutablePath -like '*\OpenAI.Codex_*\app\ChatGPT.exe'){$roots[$id]='Official'}
         if($p.Name -in @('codex-gpui.exe','codex-lite-gui.exe','codex-session.exe')){$roots[$id]='Lite'}
     }
     # Exclude the build and this monitor. Count Node and other MCP descendants once.
     $exclude=@{[int]$PID=$true}
+    $building=$false
+    foreach($p in $all){
+        if($p.Name -in @('rustc.exe','link.exe','cl.exe','cmake.exe')){$building=$true;break}
+    }
     foreach($p in $all){if($p.Name -in @('cargo.exe','rustc.exe','rustup.exe','link.exe','cl.exe','cmake.exe')){$exclude[[int]$p.ProcessId]=$true}}
     do {
         $changed=$false
@@ -49,7 +53,8 @@ function Read-ProcessUsage {
         [pscustomobject]@{Time=Get-Date -Format o;Label=$Label;Round=$round;App=$name;Count=$ids.Count;
             PrivateMiB=[math]::Round($private/1MB,1);GuiMiB=[math]::Round($ui/1MB,1);
             CommitMiB=[math]::Round($commit/1MB,1);SharedGpuMiB=if($gpu){[math]::Round($gfx/1MB,1)}else{$null};
-            CPUSeconds=[math]::Round($cpu/1e7,1);AvailableMiB=[math]::Round($os.FreePhysicalMemory/1024,1)}
+            CPUSeconds=[math]::Round($cpu/1e7,1);AvailableMiB=[math]::Round($os.FreePhysicalMemory/1024,1);
+            BuildRunning=$building;MissingPrivateSamples=@($ids | Where-Object {!$used.ContainsKey($_)}).Count}
     }
 }
 for($round=1;$round -le $Rounds;$round++){
@@ -61,8 +66,11 @@ for($round=1;$round -le $Rounds;$round++){
         if($delay -gt 0){Start-Sleep -Milliseconds ([int]($delay*1000))}
     }while($timer.Elapsed.TotalSeconds -lt $Seconds)
 }
+Write-Host "CSV: $file"
 Import-Csv $file | Group-Object Round,App | ForEach-Object {
     $values=@($_.Group | ForEach-Object {[double]$_.PrivateMiB} | Sort-Object)
     $n=$values.Count
-    [pscustomobject]@{Run=$_.Name;Samples=$n;Min=$values[0];Median=($values[[math]::Floor(($n-1)/2)]+$values[[math]::Floor($n/2)])/2;Peak=$values[-1]}
+    [pscustomobject]@{Run=$_.Name;Samples=$n;Min=$values[0];Median=($values[[math]::Floor(($n-1)/2)]+$values[[math]::Floor($n/2)])/2;Peak=$values[-1];
+        WithBuild=@($_.Group | Where-Object BuildRunning -eq 'True').Count;
+        Incomplete=@($_.Group | Where-Object {[int]$_.MissingPrivateSamples -gt 0}).Count}
 }

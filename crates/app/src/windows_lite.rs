@@ -43,10 +43,11 @@ pub fn connect(cwd: &std::path::Path) -> anyhow::Result<(Bridge, async_channel::
         Ok(s) => s,
         Err(_) => {
             let exe = std::env::current_exe()?.with_file_name("codex-session.exe");
+            // The broker resolves both standalone and desktop-only installations.
+            // Preserve explicit CODEX_BIN overrides without requiring a PATH shim.
             let mut child = Command::new(exe)
                 .arg("--serve")
                 .current_dir(cwd)
-                .env("CODEX_BIN", shared::cli()?)
                 .creation_flags(0x08000000)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -102,6 +103,14 @@ unsafe extern "system" fn tray(
     _data: usize,
 ) -> isize {
     unsafe {
+        static RECREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let restored = *RECREATED.get_or_init(|| RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
+        if restored != 0 && msg == restored && hidden() {
+            if !icon(h, NIM_ADD) {
+                ShowWindowAsync(h, SW_RESTORE);
+            }
+            return 0;
+        }
         if msg == CALLBACK && w == ICON as usize && matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP)
         {
             let mut choice = 1;

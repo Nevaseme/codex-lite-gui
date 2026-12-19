@@ -180,6 +180,9 @@ impl Site {
             }
             self.serial += 1;
         }
+        if action == "status" && self.thread.is_none() {
+            return Ok(json!({"serial":self.serial,"cwd":self.cwd}));
+        }
         let mut rpc = Rpc::open()?;
         if action == "send" && self.thread.is_none() {
             let result = rpc.call(
@@ -277,8 +280,9 @@ impl Site {
             }
             messages.push(texts);
         }
-        if active.is_some() {
-            self.turn = active
+        // An interrupt or completion can arrive while the history call runs.
+        if let Some(latest) = h.lock().unwrap().active.get(&id) {
+            self.turn = Some(latest.clone())
         }
         messages.reverse();
         Ok(
@@ -328,6 +332,55 @@ impl Rpc {
         }
     }
 }
+#[test]
+fn loopback_view_requires_the_device_and_a_live_key() {
+    use crate::relay::Hub;
+    use std::net::TcpStream;
+    use std::sync::{Arc, Mutex, mpsc};
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let hub = Arc::new(Mutex::new(Hub::new(tx)));
+    let enabled = enable(
+        &hub,
+        &json!({
+            "host":"pc.example.ts.net","user":"alice","ip":"100.64.0.1",
+            "cwd":std::env::current_dir().unwrap()
+        }),
+    );
+    let port = enabled["port"].as_u64().unwrap() as u16;
+    let key = enabled["key"].as_str().unwrap();
+    let query = |ip: &str, origin: &str, key: &str| {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let data = r#"{"action":"status"}"#;
+        write!(socket,"POST /action HTTP/1.1\r\nHost: pc.example.ts.net\r\nTailscale-User-Login: alice\r\nX-Forwarded-For: {ip}\r\nOrigin: {origin}\r\nAuthorization: Bearer {key}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{data}",data.len()).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        response
+    };
+    let origin = "https://pc.example.ts.net";
+    let ip = "100.64.0.1";
+    let yes = query(ip, origin, key);
+    assert!(yes.starts_with("HTTP/1.1 200") && yes.contains("serial") && !yes.contains(key));
+    for no in [
+        query("100.64.0.2", origin, key),
+        query(ip, "https://other.example.ts.net", key),
+        query(ip, origin, "wrong"),
+    ] {
+        assert!(no.starts_with("HTTP/1.1 403"));
+        assert!(!no.contains("cwd"));
+    }
+    hub.lock().unwrap().mobile = None;
+    for _ in 0..30 {
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("The stopped phone listener remained open");
+}
+
 #[test]
 fn reject_other_devices() {
     let site = Site {

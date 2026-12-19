@@ -1,5 +1,4 @@
-//! Resolve the installed signed MSIX by its family instead of pinning an app version
-//! or reading another process. An explicit nonstandard CODEX_BIN always wins.
+//! Prefer a current stable CLI. Fall back to the desktop engine on old installs.
 use crate::shared;
 use std::{env, ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf};
 use windows_sys::Win32::Storage::Packaging::Appx::{
@@ -13,10 +12,42 @@ pub fn choose() -> io::Result<PathBuf> {
         .map(|p| p.join(r"Programs\OpenAI\Codex\bin\codex.exe"));
     if env::var_os("CODEX_LITE_STANDALONE").is_some()
         || env::var_os("CODEX_BIN").is_some_and(|p| Some(PathBuf::from(p)) != default)
+        || (env::var_os("CODEX_LITE_BUNDLED").is_none()
+            && standalone.as_deref().is_ok_and(current_package))
     {
         return standalone;
     }
     bundled().map(Ok).unwrap_or(standalone)
+}
+
+fn current_package(exe: &std::path::Path) -> bool {
+    let Some(path) = exe
+        .canonicalize()
+        .ok()
+        .and_then(|p| Some(p.parent()?.parent()?.join("codex-package.json")))
+    else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(metadata) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    metadata["version"].as_str().is_some_and(compatible)
+}
+
+fn compatible(s: &str) -> bool {
+    let mut numbers = s.split('.').map(|v| v.parse::<u32>());
+    matches!((numbers.next(), numbers.next(), numbers.next(), numbers.next()),
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(_)), None) if (major,minor) >= (0,179))
+}
+
+#[test]
+fn prefer_tested_stable_and_newer() {
+    assert!(compatible("0.179.0") && compatible("1.0.1"));
+    assert!(!compatible("0.146.0") && !compatible("0.179.0-alpha.5.1"));
+    assert!(!compatible("0.179") && !compatible("garbage"));
 }
 
 fn bundled() -> Option<PathBuf> {

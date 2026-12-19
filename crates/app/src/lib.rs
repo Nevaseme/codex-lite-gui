@@ -1503,7 +1503,11 @@ impl Root {
                 if !acp && this.login.is_none() {
                     this.load_sections(cx);
                 }
-                let announcements_allowed = this.login.is_none()
+                // Keep the Windows launch path free of promotional overlays.
+                // Model selection, sign-in and permission prompts remain available.
+                let announcements_allowed = (!cfg!(windows)
+                    || std::env::var_os("CODEX_LITE_MODEL_NEWS").is_some())
+                    && this.login.is_none()
                     && matches!(this.state.route, Route::Home | Route::Thread(_));
                 let current_model = config.config["model"].as_str().or_else(|| {
                     catalog

@@ -87,7 +87,9 @@ fn serve() -> io::Result<()> {
             let Ok(stream) = stream else { break };
             let h = hub.clone();
             thread::spawn(move || {
-                let _ = client(stream, i + 1, &h);
+                if let Err(e) = client(stream, i + 1, &h) {
+                    eprintln!("client {}: {e}", i + 1);
+                }
                 h.lock().unwrap().disconnect(i + 1);
             });
         }
@@ -113,6 +115,10 @@ fn client(s: UnixStream, id: usize, h: &relay::Shared) -> io::Result<()> {
         return Ok(());
     };
     let first: Value = serde_json::from_str(&line?)?;
+    let trace = env::var_os("CODEX_LITE_TRACE_METHODS").is_some();
+    if trace {
+        eprintln!("client {id}: {} {}", first["method"], first["lite"]);
+    }
     if let Some(action) = first["lite"].as_str() {
         let answer = match action {
             "mobile" => mobile::enable(h, &first),
@@ -125,8 +131,18 @@ fn client(s: UnixStream, id: usize, h: &relay::Shared) -> io::Result<()> {
         writeln!(out, "{answer}")?;
         return Ok(());
     }
-    if first["method"] != "initialize" {
-        return Ok(());
+    // The desktop host starts background account reads while the window is being
+    // constructed. Hold only these reads until the client handshake is complete.
+    let mut early = Vec::new();
+    let mut first = first;
+    while first["method"] != "initialize" {
+        if !defer_read(&mut early, first) {
+            return Ok(());
+        }
+        let Some(line) = lines.next() else {
+            return Ok(());
+        };
+        first = serde_json::from_str(&line?)?;
     }
     let (tx, rx) = mpsc::sync_channel::<relay::Packet>(256);
     thread::spawn(move || {
@@ -138,13 +154,61 @@ fn client(s: UnixStream, id: usize, h: &relay::Shared) -> io::Result<()> {
         let _ = out.shutdown(std::net::Shutdown::Both);
     });
     h.lock().unwrap().attach(id, tx, first["id"].clone());
+    let mut live = false;
     for line in lines {
         let frame: Value = serde_json::from_str(&line?)?;
-        if !h.lock().unwrap().request(id, frame) {
+        if trace {
+            eprintln!("client {id}: {}", frame["method"]);
+        }
+        if !live && frame["method"] != "initialized" {
+            if !defer_read(&mut early, frame) {
+                break;
+            }
+            continue;
+        }
+        let mut state = h.lock().unwrap();
+        if !state.request(id, frame) {
+            eprintln!("client {id} disconnected by broker");
             break;
+        }
+        if !live {
+            live = true;
+            for request in early.drain(..) {
+                if !state.request(id, request) {
+                    return Ok(());
+                }
+            }
         }
     }
     Ok(())
+}
+
+fn defer_read(queue: &mut Vec<Value>, v: Value) -> bool {
+    if queue.len() >= 16
+        || v["id"].is_null()
+        || !matches!(
+            v["method"].as_str(),
+            Some("getAuthStatus" | "account/read" | "config/read")
+        )
+    {
+        return false;
+    }
+    queue.push(v);
+    true
+}
+
+#[test]
+fn only_bounded_startup_reads_can_wait_for_initialize() {
+    let mut q = Vec::new();
+    assert!(!defer_read(&mut q, json!({"id":1,"method":"turn/start"})));
+    assert!(!defer_read(&mut q, json!({"method":"getAuthStatus"})));
+    for i in 1..=16 {
+        assert!(defer_read(&mut q, json!({"id":i,"method":"getAuthStatus"})));
+    }
+    assert!(!defer_read(
+        &mut q,
+        json!({"id":17,"method":"account/read"})
+    ));
 }
 
 fn main() -> io::Result<()> {
@@ -171,6 +235,18 @@ fn main() -> io::Result<()> {
             ));
         }
     };
-    println!("{}", shared::control(msg)?);
+    let reply = match shared::control(msg) {
+        Ok(response) => response,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            json!({"ok":false,"ready":false,"state":"stopped"})
+        }
+        Err(e) => return Err(e),
+    };
+    println!("{reply}");
     Ok(())
 }
