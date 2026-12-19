@@ -1,0 +1,17 @@
+[workspace]
+[package]
+name = "codex-session"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+[dependencies]
+serde_json = "1"
+uds_windows = "1.2.1"
+getrandom = "0.4"
+tiny_http = "0.12"
+subtle = "2"
+windows-sys = { version="0.61.2", features=["Win32_System_Threading","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_Graphics_Gdi","Win32_System_LibraryLoader","Win32_Security","Win32_System_JobObjects"] }
+[profile.release]
+strip = true
+opt-level = "s"

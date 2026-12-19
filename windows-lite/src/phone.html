@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Codex Lite GUI</title>
+<style>
+:root{color-scheme:light dark;font:16px system-ui;line-height:1.6;--soft:light-dark(#f3f4f6,#282829);--edge:light-dark(#ddd,#444)}
+body{max-width:44rem;margin:auto;padding:0 1rem 1rem}
+header{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--edge);padding:1rem 0}
+header b{flex:1}small{opacity:.7;overflow-wrap:anywhere}article,pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+article{padding:.75rem 0;margin-block:1rem}
+.mine,aside{background:var(--soft);padding:12px 16px;border-radius:18px}.mine{margin-left:12%}
+footer{position:sticky;bottom:0;background:Canvas;padding:10px 0 env(safe-area-inset-bottom)}
+section{border:1px solid var(--edge);border-radius:21px;padding:12px}
+textarea,input{background:transparent;color:inherit;border:0;width:100%;font:inherit;resize:vertical}
+button{border:0;border-radius:20px;padding:.6rem 1rem;font:inherit;cursor:pointer;background:var(--soft);color:inherit}
+button.primary{background:CanvasText;color:Canvas}button:disabled{opacity:.5}
+nav{display:flex;justify-content:flex-end;gap:.5rem}#err{color:light-dark(#ae351e,#ff907c)}
+</style>
+<header><b>Codex Lite GUI</b><small id="state">接続待ち</small></header>
+<small id="folder"></small>
+<div id="login"><h3>このPCに接続</h3><input id="key" type="password" placeholder="PCに表示された接続キー" autocomplete="off"><button id="connect">接続</button></div>
+<main id="history"></main><div id="requests"></div><footer><div id="err" role="alert"></div>
+<section id="editor" hidden><textarea id="text" rows="2" placeholder="作業を依頼する"></textarea>
+<nav><button id="refresh">更新</button><button id="stop">停止</button><button class="primary" id="send">送信 ↑</button></nav></section></footer>
+<script src="/phone.js"></script></html>
