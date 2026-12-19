@@ -1,18 +1,65 @@
 //! One state machine owns the JSON-RPC id space and pending human decisions.
 //! A reattached client gets a fresh snapshot, never a replay of an old turn/start.
 use crate::mobile::Access;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, mpsc::SyncSender},
 };
 pub type Shared = Arc<Mutex<Hub>>;
-type Out = SyncSender<Arc<String>>;
+// Bound both the number and the combined size of queued frames per connection.
+// A single large history reply can pass an empty queue. Never block another client.
+use std::sync::atomic::{AtomicUsize, Ordering};
+const QUEUE_BYTES: usize = 8 * 1024 * 1024;
+type Out = SyncSender<Packet>;
+pub struct Packet {
+    data: Arc<String>,
+    queued: Arc<AtomicUsize>,
+}
+impl std::ops::Deref for Packet {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.data.as_str()
+    }
+}
+impl Drop for Packet {
+    fn drop(&mut self) {
+        self.queued.fetch_sub(self.data.len(), Ordering::Relaxed);
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope<'a> {
+    #[serde(borrow)]
+    method: Option<&'a str>,
+    #[serde(borrow)]
+    id: Option<&'a RawValue>,
+    #[serde(borrow)]
+    result: Option<&'a RawValue>,
+}
 
 struct Peer {
     tx: Out,
+    queued: Arc<AtomicUsize>,
     init: Value,
     live: bool,
+}
+impl Peer {
+    fn queue(&self, data: Arc<String>) -> bool {
+        let n = self.queued.load(Ordering::Relaxed);
+        if n != 0 && n.saturating_add(data.len()) > QUEUE_BYTES {
+            return false;
+        }
+        self.queued.fetch_add(data.len(), Ordering::Relaxed);
+        self.tx
+            .try_send(Packet {
+                data,
+                queued: self.queued.clone(),
+            })
+            .is_ok()
+    }
 }
 struct Call {
     peer: usize,
@@ -24,6 +71,7 @@ pub struct Hub {
     peers: HashMap<usize, Peer>,
     calls: HashMap<u64, Call>,
     seq: u64,
+    refreshed_skills: bool,
     init: Option<Value>,
     pub ending: bool,
     pub active: HashMap<String, String>,
@@ -34,7 +82,7 @@ fn frame(v: &Value) -> Arc<String> {
     Arc::new(format!("{v}\n"))
 }
 fn send(p: &Peer, v: &Value) -> bool {
-    p.tx.try_send(frame(v)).is_ok()
+    p.queue(frame(v))
 }
 impl Hub {
     pub fn new(input: SyncSender<Value>) -> Self {
@@ -43,6 +91,7 @@ impl Hub {
             peers: HashMap::new(),
             calls: HashMap::new(),
             seq: 0,
+            refreshed_skills: false,
             init: None,
             ending: false,
             active: HashMap::new(),
@@ -53,6 +102,7 @@ impl Hub {
     pub fn attach(&mut self, peer: usize, tx: Out, init: Value) {
         let p = Peer {
             tx,
+            queued: Arc::default(),
             init,
             live: false,
         };
@@ -68,9 +118,53 @@ impl Hub {
         self.calls.retain(|_, call| call.peer != id || call.starts);
     }
     fn broadcast(&mut self, v: &Value) {
+        if !self.peers.values().any(|p| p.live) {
+            return;
+        }
         let data = frame(v);
-        self.peers
-            .retain(|_, p| !p.live || p.tx.try_send(data.clone()).is_ok());
+        self.peers.retain(|_, p| !p.live || p.queue(data.clone()));
+    }
+    pub fn line(&mut self, line: &str) {
+        // Avoid materializing a second tree of strings for large history, skills
+        // and tool inventories. Forward the original JSON, rewriting only its ID.
+        if let Ok(envelope) = serde_json::from_str::<Envelope>(line) {
+            if envelope.method.is_none()
+                && let (Some(id), Some(raw)) = (envelope.id, envelope.result)
+                && let Ok(id) = id.get().parse::<u64>()
+                && id != 0
+            {
+                if let Some(call) = self.calls.remove(&id)
+                    && let Some(peer) = self.peers.get(&call.peer)
+                {
+                    let data =
+                        Arc::new(format!("{{\"id\":{},\"result\":{}}}\n", call.id, raw.get()));
+                    if !peer.queue(data) {
+                        self.peers.remove(&call.peer);
+                    }
+                }
+                return;
+            }
+            if envelope.id.is_none()
+                && !matches!(
+                    envelope.method,
+                    Some(
+                        "turn/started"
+                            | "turn/completed"
+                            | "serverRequest/resolved"
+                            | "thread/closed"
+                    )
+                )
+            {
+                if self.peers.values().any(|p| p.live) {
+                    let data = Arc::new(format!("{line}\n"));
+                    self.peers.retain(|_, p| !p.live || p.queue(data.clone()));
+                }
+                return;
+            }
+        }
+        if let Ok(v) = serde_json::from_str(line) {
+            self.incoming(v)
+        }
     }
     pub fn busy(&self) -> bool {
         !self.waiting.is_empty() || !self.active.is_empty() || self.calls.values().any(|c| c.starts)
@@ -120,6 +214,12 @@ impl Hub {
         if !p.live {
             return false;
         }
+        // A warm desktop plug-in cache can still be incomplete during the first
+        // app-server handshake. Refresh once, not for each newly opened window.
+        if v["method"] == "skills/list" && !self.refreshed_skills && v["params"].is_object() {
+            v["params"]["forceReload"] = Value::Bool(true);
+            self.refreshed_skills = true;
+        }
         if v.get("method").is_none() {
             let key = v["id"].to_string();
             if !self.waiting.contains_key(&key) {
@@ -133,7 +233,14 @@ impl Hub {
             let starts = v["method"] == "turn/start";
             self.calls.insert(self.seq, Call { peer, id, starts });
         }
-        self.input.try_send(v).is_ok()
+        let ticket = v["id"].as_u64();
+        if self.input.try_send(v).is_err() {
+            if let Some(id) = ticket {
+                self.calls.remove(&id);
+            }
+            return false;
+        }
+        true
     }
     pub fn incoming(&mut self, mut v: Value) {
         if v.get("method").is_none() {
@@ -192,7 +299,7 @@ impl Hub {
 mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, sync_channel};
-    fn client(h: &mut Hub, n: usize) -> Receiver<Arc<String>> {
+    fn client(h: &mut Hub, n: usize) -> Receiver<Packet> {
         let (tx, rx) = sync_channel(10);
         h.attach(n, tx, json!(7));
         assert!(h.request(n, json!({"method":"initialized"})));
@@ -205,6 +312,47 @@ mod tests {
         h.incoming(json!({"id":0,"result":{}}));
         rx.recv().unwrap();
         (h, rx)
+    }
+    #[test]
+    fn skills_are_refreshed_once_across_reattachments() {
+        let (mut h, rx) = server();
+        for p in 1..=2 {
+            let _consumer = client(&mut h, p);
+            h.request(
+                p,
+                json!({"id":1,"method":"skills/list","params":{"cwds":["C:/work"]}}),
+            );
+            let request = rx.recv().unwrap();
+            assert_eq!(request["params"]["forceReload"] == true, p == 1);
+            h.disconnect(p);
+        }
+    }
+    #[test]
+    fn fast_path_retains_raw_payload_and_remaps_id() {
+        let (mut h, rx) = server();
+        let client = client(&mut h, 4);
+        h.request(4, json!({"id":"gui-7","method":"thread/read"}));
+        let id = rx.recv().unwrap()["id"].clone();
+        let payload = r#"{"text":"日本語","number":9007199254740993}"#;
+        h.line(&format!("{{\"id\":{id},\"result\":{payload}}}"));
+        let packet = client.recv().unwrap();
+        assert!(packet.contains(payload));
+        assert!(packet.contains("gui-7"));
+        assert!(h.calls.is_empty());
+    }
+    #[test]
+    fn queue_bytes_are_released() {
+        let (tx, rx) = sync_channel(3);
+        let p = Peer {
+            tx,
+            queued: Arc::default(),
+            init: json!(1),
+            live: true,
+        };
+        assert!(p.queue(Arc::new("x".repeat(QUEUE_BYTES))));
+        assert!(!p.queue(Arc::new("y".into())));
+        drop(rx.recv().unwrap());
+        assert!(p.queue(Arc::new("z".into())));
     }
     #[test]
     fn reconnect_and_single_decision() {

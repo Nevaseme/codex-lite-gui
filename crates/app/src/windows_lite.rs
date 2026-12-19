@@ -19,6 +19,8 @@ use windows_sys::Win32::{
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 static QUITTING: AtomicBool = AtomicBool::new(false);
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+pub fn hidden() -> bool { HIDDEN.load(Ordering::Relaxed) }
 
 struct Writer(UnixStream);
 impl Write for Writer {
@@ -132,6 +134,7 @@ unsafe extern "system" fn tray(
             return 0;
         }
         if msg == WM_NCDESTROY || (msg == WM_SHOWWINDOW && w != 0) {
+            HIDDEN.store(false, Ordering::Relaxed);
             icon(h, NIM_DELETE);
             RemoveWindowSubclass(h, Some(tray), ICON as usize);
         }
@@ -157,6 +160,7 @@ pub fn close(window: &Window, cx: &App) -> bool {
             if let Some(h) = hwnd(window) {
                 unsafe {
                     if SetWindowSubclass(h, Some(tray), ICON as usize, 0) != 0 && icon(h, NIM_ADD) {
+                        HIDDEN.store(true, Ordering::Relaxed);
                         ShowWindowAsync(h, SW_HIDE);
                         return false;
                     }

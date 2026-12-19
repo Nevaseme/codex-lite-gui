@@ -47,7 +47,9 @@ impl Root {
             self.watch_remote(path, panel, cx);
             return;
         }
-        let (changed, changes) = async_channel::unbounded();
+        // A build can produce thousands of equivalent dirty notifications.
+        // Only one outstanding invalidation is needed before the next refresh.
+        let (changed, changes) = async_channel::bounded(1);
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             let event = match event {
                 Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,

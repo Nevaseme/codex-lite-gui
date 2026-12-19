@@ -69,6 +69,34 @@ fn live() {
                 );
                 let models = call(&mut stream, 4, "model/list", json!({}));
                 println!("Models: {:?}", models["data"].as_array().map(Vec::len));
+                let installed = call(
+                    &mut stream,
+                    31,
+                    "plugin/installed",
+                    json!({"cwds":[workspace]}),
+                );
+                println!(
+                    "Plugin marketplaces loaded: {:?}, errors: {:?}",
+                    installed["marketplaces"].as_array().map(Vec::len),
+                    installed["marketplaceLoadErrors"].as_array().map(Vec::len)
+                );
+                let reloaded = call(
+                    &mut stream,
+                    32,
+                    "skills/list",
+                    json!({"cwds":[workspace],"forceReload":true}),
+                );
+                let entries = &reloaded["data"][0];
+                let mut scopes = std::collections::BTreeMap::new();
+                for skill in entries["skills"].as_array().into_iter().flatten() {
+                    *scopes
+                        .entry(skill["scope"].as_str().unwrap_or("?"))
+                        .or_insert(0usize) += 1;
+                }
+                println!(
+                    "Skills after forceReload: {scopes:?}, errors: {:?}",
+                    entries["errors"].as_array().map(Vec::len)
+                );
                 let probe = std::env::var_os("CODEX_LITE_PROBE_TOOLS").is_some();
                 let test_id = if probe {
                     let start = call(
@@ -123,7 +151,7 @@ fn live() {
                                     json!({"libraryName":"Rust","query":"Rust standard library"}),
                                 ),
                                 ("kiro_status", json!({})),
-                                ("health", json!({})),
+                                ("cua_health_report", json!({})),
                                 ("version", json!({})),
                             ] {
                                 if !server["tools"][name].is_object() {

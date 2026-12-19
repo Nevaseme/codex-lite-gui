@@ -18,6 +18,23 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class WindowSmoke {
+ delegate bool Walk(IntPtr h,IntPtr state);
+ [DllImport("user32.dll")] static extern bool EnumWindows(Walk f, IntPtr data);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int id);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,System.Text.StringBuilder buf,int size);
+ [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int state);
+ public static IntPtr Find(int process) {
+   IntPtr result=IntPtr.Zero;
+   EnumWindows((h,_)=>{
+     int id; GetWindowThreadProcessId(h,out id);
+     if(id!=process) return true;
+     var name=new System.Text.StringBuilder(512);
+     GetWindowText(h,name,512);
+     if(name.ToString().Contains("Codex")){ result=h;return false; }
+     return true;
+   },IntPtr.Zero);
+   return result;
+ }
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,uint msg,IntPtr key,IntPtr arg);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
 }
@@ -25,13 +42,16 @@ public static class WindowSmoke {
 function Start-TestWindow {
     $time=[Diagnostics.Stopwatch]::StartNew()
     $child=Start-Process -FilePath $Bin -PassThru -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardError "$root\ui-$i.log"
-    for($n=0;$n -lt 200;$n++){
+    for($n=0;$n -lt 450;$n++){
         Start-Sleep -Milliseconds 100
         $child.Refresh()
-        if($child.HasExited){Get-Content "$root\ui-$i.log" -Tail 6;throw "App exited $($child.ExitCode)"}
-        if($child.MainWindowHandle -ne 0){break}
+        if($child.HasExited){Get-Content "$root\ui-$i.log" -Tail 4 | ForEach-Object {$_.Substring(0,[Math]::Min(180,$_.Length))};throw "App exited $($child.ExitCode)"}
+        $handle=[WindowSmoke]::Find($child.Id)
+        if($handle -ne 0){break}
     }
-    if($child.MainWindowHandle -eq 0){throw "No primary window ($($child.Id))"}
+    if($handle -eq 0){$child.Kill($true);throw "No primary window ($($child.Id))"}
+    $script:hwnd=$handle
+    [void][WindowSmoke]::ShowWindowAsync($handle,4)
     Write-Host "Window $i PID $($child.Id), $($time.ElapsedMilliseconds) ms"
     return $child
 }
@@ -40,7 +60,6 @@ $first=$null
 try{
     for($i=1;$i -le $Cycles;$i++){
         $p=Start-TestWindow
-        $hwnd=$p.MainWindowHandle
         Start-Sleep -Seconds $IdleSeconds
         if($Mode -ne 'original'){
             $status=Get-SessionStatus

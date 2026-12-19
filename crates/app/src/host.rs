@@ -1775,7 +1775,9 @@ impl Host for LocalHost {
     }
 
     fn projects(&self) -> Result<Vec<Project>> {
-        if let Some(bridge) = &self.bridge {
+        // CLI 0.146 does not implement project/list. Windows keeps the official
+        // roots readable and applies this client's changes through its overlay.
+        if let Some(bridge) = self.bridge.as_ref().filter(|_| !cfg!(windows)) {
             return pollster::block_on(app_server_projects(
                 bridge,
                 &self.home,
@@ -1841,7 +1843,7 @@ impl Host for LocalHost {
             .context("resolve selected project folder")?;
         ensure!(root.is_dir(), "selected project must be a folder");
         let root = root.to_str().context("project path must be UTF-8")?;
-        if let Some(bridge) = &self.bridge {
+        if let Some(bridge) = self.bridge.as_ref().filter(|_| !cfg!(windows)) {
             let projects = self.projects()?;
             if !projects
                 .iter()
@@ -1937,7 +1939,7 @@ impl Host for LocalHost {
                     paths.push(root);
                 }
             }
-            if let Some(bridge) = &self.bridge {
+            if let Some(bridge) = self.bridge.as_ref().filter(|_| !cfg!(windows)) {
                 return pollster::block_on(create_server_project(bridge, name, &paths, appearance));
             }
             let threads: Vec<_> = threads

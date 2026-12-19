@@ -1070,6 +1070,10 @@ impl Root {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
+            #[cfg(windows)]
+            if active {
+                this.sync_diff_watch(cx);
+            }
             if qa::ENABLED {
                 this.qa_work_started |= active;
             }
@@ -1108,7 +1112,11 @@ impl Root {
                     .timer(Duration::from_secs(60))
                     .await;
                 if this
-                    .update(cx, |this, cx| this.refresh_automation_unreads(cx))
+                    .update(cx, |this, cx| {
+                        #[cfg(windows)]
+                        if crate::windows_lite::hidden() { return; }
+                        this.refresh_automation_unreads(cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -1324,7 +1332,12 @@ impl Root {
                 if this.state.confirm_before_close != ConfirmBeforeClose::Always {
                     this.save_draft(cx);
                     this.flush_settings(cx);
-                    return windows::allow_close(window, cx);
+                    let close = windows::allow_close(window, cx);
+                    #[cfg(windows)]
+                    if !close && crate::windows_lite::hidden() {
+                        this.diff_watch = None;
+                    }
+                    return close;
                 }
                 this.open_dialog(DialogKind::CloseWindow, window, cx);
                 false

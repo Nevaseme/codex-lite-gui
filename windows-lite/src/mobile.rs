@@ -225,7 +225,10 @@ impl Site {
                 "decline"
             };
             // The same mutex arbitrates replies from the desktop and phone.
-            hub.answer(json!({"id":v["id"],"result":{"decision":decision}}));
+            if !hub.answer(json!({"id":v["id"],"result":{"decision":decision}})) {
+                return Err(bad("回答を送信できません。状態を更新してください。"));
+            }
+            pending.retain(|req| req["id"] != v["id"]);
         }
         drop(hub);
         match action {
@@ -246,15 +249,13 @@ impl Site {
             "answer" | "status" => {}
             _ => return Err(bad("操作できません。状態を再確認してください")),
         }
-        let r = rpc.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
+        // Poll only the newest turns, never the entire rollout on each refresh.
+        let r = rpc.call(
+            "thread/turns/list",
+            json!({"threadId":id,"sortDirection":"desc","limit":6,"itemsView":"full"}),
+        )?;
         let mut messages = vec![];
-        for turn in r["thread"]["turns"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .rev()
-            .take(6)
-        {
+        for turn in r["data"].as_array().into_iter().flatten().take(6) {
             if self.turn.is_some()
                 && turn["id"] == json!(self.turn)
                 && matches!(
@@ -312,11 +313,11 @@ impl Rpc {
         loop {
             let mut line = String::new();
             self.conn.read_line(&mut line)?;
-            let v: Value = serde_json::from_str(&line)?;
+            let mut v: Value = serde_json::from_str(&line)?;
             if v.get("method").is_some() || v["id"] != self.next {
                 continue;
             }
-            return v.get("result").cloned().ok_or_else(|| {
+            return v.get_mut("result").map(Value::take).ok_or_else(|| {
                 io::Error::other(
                     v["error"]["message"]
                         .as_str()
