@@ -1,0 +1,57 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+base64 = "0.23"
+bridge = { path = "../bridge" }
+chrono = { version = "0.4", default-features = false, features = ["alloc", "clock"] }
+gpui.workspace = true
+image.workspace = true
+parking_lot = "0.13"
+pulldown-cmark = { version = "0.13", default-features = false }
+regex = "1"
+semver = "1"
+qrcodegen = "1.8.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shapes = { path = "../shapes" }
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
+tempfile = "3"
+textsys = { path = "../textsys" }
+theme = { path = "../theme" }
+tree-sitter = "0.27.2"
+tree-sitter-go = "0.25.0"
+tree-sitter-java = "0.23.5"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.0"
+tree-sitter-typescript = "0.23.2"
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+unicode-width = "0.2"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+vt100 = "0.18.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+# libjpeg's raw YUV planes, as Chromium's ImageDecoder decodes PDF page JPEGs.
+mozjpeg = { version = "0.10.13", default-features = false }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "NSPasteboard", "NSMenu", "NSMenuItem", "NSCell", "NSImage", "NSImageRep", "NSPDFImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSView", "NSWindow", "NSEvent", "NSAppearance"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSData", "NSDate", "NSSet", "NSGeometry", "NSError", "NSDictionary", "NSFileManager", "NSPathUtilities", "NSURL", "NSURLResponse"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGPDFArray", "CGPDFDictionary", "CGPDFDocument", "CGPDFObject", "CGPDFPage", "CGPDFStream"] }
+raw-window-handle = "0.6"
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentWorld", "WKDownload", "WKDownloadDelegate", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKScriptMessage", "WKScriptMessageHandler", "WKSnapshotConfiguration", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
+# The in-app browser's page: a WKWebView child of the window's view.
+wry = { version = "0.57", default-features = false, features = ["devtools"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }

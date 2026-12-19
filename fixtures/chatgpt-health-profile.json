@@ -1,0 +1,292 @@
+{
+  "provenance": {
+    "appVersion": "26.1007.30912",
+    "source": "Contracts read from the extracted webview: page-81bbc8bec72a.js (health chats), app-initial-6350d04672d0.js and account-settings-b6b8255e8212.js (profile reads), profile-d4ec050a2b68.js (profile v2 page: the `rea` mapping of /profiles/me/page).",
+    "values": "Synthetic and scrubbed. No live account call was made; the repository holds no recording of these routes.",
+    "requestEncoding": "Same headers and body encoding as app::cloud requests; /aip/ adds OAI-Product-Sku.",
+    "mutations": "Not recorded. ReplayHost refuses every request without an exact recorded match."
+  },
+  "clock": "2026-10-15T17:00:00-07:00",
+  "identity": {
+    "accountId": "00000000-0000-4000-8000-000000000000",
+    "userId": "user-000000000000000000000000",
+    "deviceId": "00000000-0000-4000-8000-0000000000d1"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "transport": "http",
+        "request": {
+          "url": "/aip/olympic/chats?offset=0",
+          "method": "GET",
+          "headers": {
+            "OAI-Language": "en-US",
+            "X-OpenAI-Attach-Auth": "1",
+            "X-OpenAI-Attach-Integrity-State": "1",
+            "originator": "Codex Desktop",
+            "ChatGPT-Account-ID": "00000000-0000-4000-8000-000000000000",
+            "oai-did": "00000000-0000-4000-8000-0000000000d1",
+            "OAI-Product-Sku": "CODEX"
+          },
+          "expectedIdentity": {
+            "accountId": "00000000-0000-4000-8000-000000000000",
+            "userId": "user-000000000000000000000000"
+          },
+          "returnErrorResponse": true
+        }
+      },
+      "response": {
+        "value": {
+          "response": {
+            "__response": {
+              "status": 200,
+              "statusText": "",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000100\",\"title\":\"Understanding my lab results\",\"snippet\":\"Your LDL value is within the reference range shown on the report.\"},{\"id\":\"00000000-0000-4000-8000-000000000101\",\"title\":\"Sleep schedule questions\",\"snippet\":\"A consistent wake time is the most reliable anchor for sleep.\"}],\"offset\":0,\"limit\":2,\"total\":4}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "transport": "http",
+        "request": {
+          "url": "/aip/olympic/chats?offset=2",
+          "method": "GET",
+          "headers": {
+            "OAI-Language": "en-US",
+            "X-OpenAI-Attach-Auth": "1",
+            "X-OpenAI-Attach-Integrity-State": "1",
+            "originator": "Codex Desktop",
+            "ChatGPT-Account-ID": "00000000-0000-4000-8000-000000000000",
+            "oai-did": "00000000-0000-4000-8000-0000000000d1",
+            "OAI-Product-Sku": "CODEX"
+          },
+          "expectedIdentity": {
+            "accountId": "00000000-0000-4000-8000-000000000000",
+            "userId": "user-000000000000000000000000"
+          },
+          "returnErrorResponse": true
+        }
+      },
+      "response": {
+        "value": {
+          "response": {
+            "__response": {
+              "status": 200,
+              "statusText": "",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000102\",\"title\":\"\",\"snippet\":\"\"},{\"id\":\"00000000-0000-4000-8000-000000000103\",\"title\":\"Medication reminder setup\",\"snippet\":\"I can help you draft a reminder routine you can review with your clinician.\"}],\"offset\":2,\"limit\":2,\"total\":4}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "transport": "http",
+        "request": {
+          "url": "/profiles/me",
+          "method": "GET",
+          "headers": {
+            "OAI-Language": "en-US",
+            "X-OpenAI-Attach-Auth": "1",
+            "X-OpenAI-Attach-Integrity-State": "1",
+            "originator": "Codex Desktop",
+            "ChatGPT-Account-ID": "00000000-0000-4000-8000-000000000000",
+            "oai-did": "00000000-0000-4000-8000-0000000000d1"
+          },
+          "expectedIdentity": {
+            "accountId": "00000000-0000-4000-8000-000000000000",
+            "userId": "user-000000000000000000000000"
+          },
+          "returnErrorResponse": true
+        }
+      },
+      "response": {
+        "value": {
+          "response": {
+            "__response": {
+              "status": 200,
+              "statusText": "",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"id\":\"profile-000000000000000000000000\",\"username\":\"demo-user\",\"display_name\":\"Demo User\",\"profile_picture_url\":null,\"description\":null,\"profile_visibility\":\"private\"}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "transport": "http",
+        "request": {
+          "url": "/profiles/me/page",
+          "method": "GET",
+          "headers": {
+            "OAI-Language": "en-US",
+            "X-OpenAI-Attach-Auth": "1",
+            "X-OpenAI-Attach-Integrity-State": "1",
+            "originator": "Codex Desktop",
+            "ChatGPT-Account-ID": "00000000-0000-4000-8000-000000000000",
+            "oai-did": "00000000-0000-4000-8000-0000000000d1"
+          },
+          "expectedIdentity": {
+            "accountId": "00000000-0000-4000-8000-000000000000",
+            "userId": "user-000000000000000000000000"
+          },
+          "returnErrorResponse": true
+        }
+      },
+      "response": {
+        "value": {
+          "response": {
+            "__response": {
+              "status": 200,
+              "statusText": "",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"is_self\":true,\"can_edit\":true,\"profile_details\":{\"username\":\"demo-user\",\"display_name\":\"Demo User\",\"profile_picture_url\":null,\"description\":null,\"photo_frame_style\":\"circle\"},\"page\":{\"workspace_id\":null,\"workspace_name\":null,\"visibility\":{\"value\":\"private\"},\"display_settings\":{\"show_usage_stats_section\":true,\"show_activity_graph_section\":true,\"show_insights_section\":true,\"show_top_plugins_section\":true},\"stats\":{\"current_streak_days\":3,\"longest_streak_days\":5,\"agentic\":{\"lifetime_tokens\":5000,\"peak_daily_tokens\":1000,\"longest_running_turn_sec\":120}},\"insights\":{\"agentic\":{\"fast_mode_usage_percentage\":0,\"most_used_reasoning_effort\":\"low\",\"most_used_reasoning_effort_percentage\":100,\"total_threads\":4},\"total_skills_used\":2,\"unique_skills_used\":2},\"top_plugins\":[],\"activity_graph\":{\"daily_usage_buckets\":[{\"start_date\":\"2026-10-14\",\"tokens\":400,\"chat_turns\":2},{\"start_date\":\"2026-10-15\",\"tokens\":600,\"chat_turns\":3}],\"weekly_usage_buckets\":[{\"start_date\":\"2026-10-11\",\"tokens\":1000,\"chat_turns\":5}],\"cumulative_daily_usage_buckets\":[{\"start_date\":\"2026-10-11\",\"tokens\":1000,\"chat_turns\":5}]},\"pins\":[]}}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "transport": "http",
+        "request": {
+          "url": "/profiles/me/sticker-layout",
+          "method": "GET",
+          "headers": {
+            "OAI-Language": "en-US",
+            "X-OpenAI-Attach-Auth": "1",
+            "X-OpenAI-Attach-Integrity-State": "1",
+            "originator": "Codex Desktop",
+            "ChatGPT-Account-ID": "00000000-0000-4000-8000-000000000000",
+            "oai-did": "00000000-0000-4000-8000-0000000000d1"
+          },
+          "expectedIdentity": {
+            "accountId": "00000000-0000-4000-8000-000000000000",
+            "userId": "user-000000000000000000000000"
+          },
+          "returnErrorResponse": true
+        }
+      },
+      "response": {
+        "value": {
+          "response": {
+            "__response": {
+              "status": 200,
+              "statusText": "",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"stickers\":[]}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "transport": "http",
+        "request": {
+          "url": "/profiles/me/page/pins",
+          "method": "GET",
+          "headers": {
+            "OAI-Language": "en-US",
+            "X-OpenAI-Attach-Auth": "1",
+            "X-OpenAI-Attach-Integrity-State": "1",
+            "originator": "Codex Desktop",
+            "ChatGPT-Account-ID": "00000000-0000-4000-8000-000000000000",
+            "oai-did": "00000000-0000-4000-8000-0000000000d1"
+          },
+          "expectedIdentity": {
+            "accountId": "00000000-0000-4000-8000-000000000000",
+            "userId": "user-000000000000000000000000"
+          },
+          "returnErrorResponse": true
+        }
+      },
+      "response": {
+        "value": {
+          "response": {
+            "__response": {
+              "status": 200,
+              "statusText": "",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"pins\":[]}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "transport": "http",
+        "request": {
+          "url": "/wham/profiles/me",
+          "method": "GET",
+          "headers": {
+            "OAI-Language": "en-US",
+            "X-OpenAI-Attach-Auth": "1",
+            "X-OpenAI-Attach-Integrity-State": "1",
+            "originator": "Codex Desktop",
+            "ChatGPT-Account-ID": "00000000-0000-4000-8000-000000000000",
+            "oai-did": "00000000-0000-4000-8000-0000000000d1"
+          },
+          "expectedIdentity": {
+            "accountId": "00000000-0000-4000-8000-000000000000",
+            "userId": "user-000000000000000000000000"
+          },
+          "returnErrorResponse": true
+        }
+      },
+      "response": {
+        "value": {
+          "response": {
+            "__response": {
+              "status": 200,
+              "statusText": "",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"profile\":{\"username\":\"demo-user\",\"display_name\":\"Demo User\",\"profile_picture_url\":null},\"stats\":{\"current_streak_days\":3,\"longest_streak_days\":5,\"longest_running_turn_sec\":120,\"peak_daily_tokens\":1000,\"lifetime_tokens\":5000,\"total_threads\":4,\"total_skills_used\":2,\"unique_skills_used\":2,\"top_invocations\":[],\"most_used_reasoning_effort\":\"low\",\"most_used_reasoning_effort_percentage\":100,\"fast_mode_usage_percentage\":0,\"daily_usage_buckets\":[{\"start_date\":\"2026-10-14\",\"tokens\":400},{\"start_date\":\"2026-10-15\",\"tokens\":600}]},\"metadata\":{\"stats_error\":null}}"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

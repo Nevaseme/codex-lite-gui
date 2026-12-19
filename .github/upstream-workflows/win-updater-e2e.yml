@@ -1,0 +1,60 @@
+name: win-updater-e2e
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/win-updater-e2e.yml]
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Sign and install v1, build v2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pw = ConvertTo-SecureString 'pw' -AsPlainText -Force
+          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=CgxE2E' -KeyUsage DigitalSignature -FriendlyName cgx -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}')
+          Export-PfxCertificate -Cert $cert -FilePath cgx.pfx -Password $pw | Out-Null
+          Export-Certificate -Cert $cert -FilePath cgx.cer | Out-Null
+          Import-Certificate -FilePath cgx.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          Import-Certificate -FilePath cgx.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/10.*/x64" -Directory | Where-Object { Test-Path "$($_.FullName)/makeappx.exe" } | Select-Object -Last 1
+          Add-Type -AssemblyName System.Drawing
+          foreach ($v in '1.0.0.0','2.0.0.0') {
+            $s = "stage$v"; New-Item -ItemType Directory "$s/Assets" | Out-Null
+            Copy-Item "$env:SystemRoot\System32\notepad.exe" "$s\codex-gpui.exe"
+            foreach ($n in 'Square44x44Logo','Square150x150Logo','StoreLogo') {
+              [Drawing.Bitmap]::new(50,50).Save("$s/Assets/$n.png", [Drawing.Imaging.ImageFormat]::Png)
+            }
+            @"
+          <?xml version="1.0" encoding="utf-8"?>
+          <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap rescap">
+            <Identity Name="CodexGPUI.App" Publisher="CN=CgxE2E" Version="$v" ProcessorArchitecture="x64" />
+            <Properties><DisplayName>Codex GPUI</DisplayName><PublisherDisplayName>Codex GPUI</PublisherDisplayName><Logo>Assets\StoreLogo.png</Logo></Properties>
+            <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.22621.0" /></Dependencies>
+            <Resources><Resource Language="en-us" /></Resources>
+            <Applications><Application Id="App" Executable="codex-gpui.exe" EntryPoint="Windows.FullTrustApplication"><uap:VisualElements DisplayName="Codex GPUI" Description="e2e" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" /></Application></Applications>
+            <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
+          </Package>
+          "@ | Set-Content -Encoding utf8 "$s/AppxManifest.xml"
+            & "$($sdk.FullName)/makeappx.exe" pack /o /d $s /p "v$v.msix"
+            if ($LASTEXITCODE) { throw 'makeappx' }
+            & "$($sdk.FullName)/signtool.exe" sign /fd SHA256 /f cgx.pfx /p pw "v$v.msix"
+            if ($LASTEXITCODE) { throw 'signtool' }
+          }
+          Add-AppxPackage -Path v1.0.0.0.msix
+          $p = Get-AppxPackage -Name CodexGPUI.App
+          "installed before: $($p.Version)"
+          "CGX_E2E_MSIX=$((Resolve-Path v2.0.0.0.msix).Path)" >> $env:GITHUB_ENV
+          "CGX_E2E_APP_ID=$($p.PackageFamilyName)!App" >> $env:GITHUB_ENV
+      - name: Run updater against local feed
+        run: cargo test --locked -p app --lib e2e_feed_rejects -- --nocapture
+      - name: Installed version after
+        shell: pwsh
+        run: (Get-AppxPackage -Name CodexGPUI.App).Version

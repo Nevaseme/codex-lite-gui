@@ -1,0 +1,13 @@
+#!/bin/bash
+# Linux stand-in for CODEX_CLI_PATH (see ../codex): `app-server` is the fixture mock, the rest goes to the
+# Linux codex CLI (REAL_CODEX).
+D=$(cd "$(dirname "$0")" && pwd)
+case " $* " in
+  # The Mac CLI's private startup probe: an unmanaged machine has no requirements.
+  *" --print-startup-config "*) echo '{"appServerVersion":"0.174.0","configRequirements":{"requirements":null}}' ;;
+  *" app-server "*)
+    exec env MOCK_FIXTURES="$D/mock/fixtures" R1_ORACLE="$D/mock/oracle.json" MOCK_LOG="$D/mock.log" \
+      MOCK_BACKEND_ORIGIN="https://127.0.0.1:$STUB_PORT" MOCK_HOLD_COMMAND="python3 -c" MOCK_THEME="$R1_THEME" \
+      MOCK_LINUX_TMP=1 MOCK_INJECT="$D/inject.jsonl" node "$D/mock/linux/mock-app-server.mjs" ;;
+  *) exec "$REAL_CODEX" "$@" ;;
+esac

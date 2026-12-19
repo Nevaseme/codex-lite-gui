@@ -1,0 +1,225 @@
+name: release
+# A `vMAJOR.MINOR.PATCH` tag on a merged `tools/version.sh` bump publishes the macOS arm64 zip and .dmg, the Linux .deb and the Windows MSIX.
+# A version bump to 0.1.x that lands on main tags itself and dispatches this workflow; no other version publishes without a manual tag.
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths: [Cargo.toml]
+  # Re-runs the release for an existing tag with the workflow as it is on the dispatched ref.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build, for example v0.1.3
+        required: true
+permissions:
+  contents: write
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+jobs:
+  auto-tag:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    runs-on: codex-gpui
+    permissions:
+      contents: write
+      actions: write
+    concurrency: release-auto-tag
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install the GitHub CLI
+        run: command -v gh >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends gh; }
+      - uses: actions/checkout@v7
+      - name: Tag a 0.1.x version and dispatch its release
+        run: |
+          tools/auto-release-tag.sh test
+          # Only a push that changes the version tags; a dependency-only Cargo.toml edit does not.
+          git fetch --depth=1 origin "${{ github.event.before }}" 2>/dev/null || true
+          before=$(git show FETCH_HEAD:Cargo.toml 2>/dev/null | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
+          [[ $before != "$(tools/version.sh)" ]] || { echo "version unchanged ($before)"; exit 0; }
+          tag=$(tools/auto-release-tag.sh)
+          [[ -n $tag ]] || { echo "version $(tools/version.sh) does not release automatically"; exit 0; }
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then echo "$tag exists"; exit 0; fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          gh workflow run release.yml --ref main -f tag="$tag"
+  release:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    # Creates the release so each platform job below only uploads to it. GitHub-hosted macOS and
+    # Windows runners are not available to this private repository; the Linux job runs on ours.
+    runs-on: codex-gpui
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install the GitHub CLI
+        run: command -v gh >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends gh; }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Create the release
+        run: |
+          version=$(tools/version.sh)
+          [[ $TAG == "v$version" ]] || { echo "tag $TAG is not v$version" >&2; exit 1; }
+          awk -v heading="## [$version]" 'index($0, heading) == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md >notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "release $TAG exists"; exit 0; fi
+          gh release create "$TAG" --title "Codex GPUI $version" --notes-file notes.md --verify-tag
+  macos:
+    needs: release
+    # Self-hosted Apple-silicon runner; GitHub-hosted macOS runners are not available to this repository.
+    runs-on: [self-hosted, macOS, ARM64, macmini-arm64]
+    env:
+      RELEASE_DIR: /tmp/codex-gpui-release-${{ github.run_id }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      GH_TOKEN: ${{ github.token }}
+      # With SPARKLE_ED_PRIVATE_KEY and SPARKLE_ED_PUBLIC_KEY set, the zip
+      # embeds the update feed and the release also publishes appcast.xml; without them it ships no feed. With no CODEX_GPUI_SIGN_IDENTITY the bundle is signed ad hoc.
+      SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+      SPARKLE_ED_PUBLIC_KEY: ${{ secrets.SPARKLE_ED_PUBLIC_KEY }}
+      CODEX_GPUI_SIGN_IDENTITY: ${{ secrets.CODEX_GPUI_SIGN_IDENTITY }}
+      # With the Developer ID certificate (base64 .p12 and its password) the bundle is signed with the
+      # hardened runtime; with the App Store Connect API key it is also notarized and stapled.
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      CODEX_GPUI_NOTARY_KEY_P8: ${{ secrets.CODEX_GPUI_NOTARY_KEY_P8 }}
+      CODEX_GPUI_NOTARY_KEY_ID: ${{ secrets.CODEX_GPUI_NOTARY_KEY_ID }}
+      CODEX_GPUI_NOTARY_ISSUER: ${{ secrets.CODEX_GPUI_NOTARY_ISSUER }}
+      CODEX_GPUI_DMG: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check the tag matches the workspace version
+        run: |
+          version=$(tools/version.sh)
+          [[ $TAG == "v$version" ]] || { echo "tag $TAG is not v$version" >&2; exit 1; }
+          echo "VERSION=$version" >>"$GITHUB_ENV"
+      - name: Find the Rust toolchain
+        run: |
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          PATH=$HOME/.cargo/bin:$PATH rustup target add aarch64-apple-darwin
+      - name: Fetch Sparkle
+        if: ${{ env.SPARKLE_ED_PRIVATE_KEY != '' }}
+        run: |
+          curl -fsSL -o /tmp/sparkle.tar.xz https://github.com/sparkle-project/Sparkle/releases/download/2.9.0/Sparkle-2.9.0.tar.xz
+          echo '01e0f0ebf6614061ea816d414de50f937d64ffa6822ad572243031ca3676fe19  /tmp/sparkle.tar.xz' | shasum -a 256 -c -
+          mkdir /tmp/sparkle && tar -xf /tmp/sparkle.tar.xz -C /tmp/sparkle
+          echo "CODEX_GPUI_SPARKLE_FRAMEWORK=/tmp/sparkle/Sparkle.framework" >>"$GITHUB_ENV"
+          echo "CODEX_GPUI_UPDATE_PUBLIC_KEY=$SPARKLE_ED_PUBLIC_KEY" >>"$GITHUB_ENV"
+          echo "CODEX_GPUI_UPDATE_FEED=https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml" >>"$GITHUB_ENV"
+      - name: Import the Developer ID certificate
+        if: ${{ env.MACOS_CERTIFICATE_P12 != '' }}
+        run: |
+          keychain=$RUNNER_TEMP/release.keychain-db
+          password=$(uuidgen)
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/certificate.p12"
+      - name: Find the signing identity in the imported certificate
+        if: ${{ env.MACOS_CERTIFICATE_P12 != '' && env.CODEX_GPUI_SIGN_IDENTITY == '' }}
+        run: |
+          identity=$(security find-identity -v -p codesigning "$RUNNER_TEMP/release.keychain-db" | awk '/Developer ID Application/ { print $2; exit }')
+          [[ -n $identity ]] || { echo 'no Developer ID Application identity in the imported certificate' >&2; exit 1; }
+          echo "CODEX_GPUI_SIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
+      # tools/bundle.sh signs ad hoc without CODEX_GPUI_SIGN_IDENTITY, and signs with the hardened
+      # runtime and notarizes only when the Developer ID and notary secrets exist.
+      - name: Build, sign and verify the bundle
+        run: bash tools/bundle.sh --assemble "$RELEASE_DIR" normal "$(git rev-parse HEAD)" archive
+      - name: Publish the release
+        run: |
+          zip=codex-gpui-$VERSION-macos-arm64.zip
+          dmg=codex-gpui-$VERSION-macos-arm64.dmg
+          mv "$RELEASE_DIR/bundle.zip" "$zip"
+          mv "$RELEASE_DIR/bundle.dmg" "$dmg"
+          assets=("$zip" "$dmg")
+          if [[ -n $SPARKLE_ED_PRIVATE_KEY ]]; then
+              python3 tools/appcast.py "$zip" --tag "$TAG" --repo "$GITHUB_REPOSITORY" --sign-update /tmp/sparkle/bin/sign_update --out feed
+              (cd feed && ln -s "../$zip" . && shasum -a 256 -c "$zip.sha256" && rm "$zip")
+              assets+=(feed/appcast.xml "feed/$zip.sha256")
+          fi
+          gh release upload --clobber "$TAG" "${assets[@]}"
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf -- "$RELEASE_DIR" /tmp/sparkle /tmp/sparkle.tar.xz "$RUNNER_TEMP/release.keychain-db"
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+  windows:
+    needs: release
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # With WINDOWS_SIGN_PFX_BASE64, WINDOWS_SIGN_PFX_PASSWORD and WINDOWS_MSIX_PUBLISHER (the
+      # certificate subject) set, the MSIX is signed; without them it ships unsigned.
+      CODEX_GPUI_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+      CODEX_GPUI_MSIX_PUBLISHER: ${{ secrets.WINDOWS_MSIX_PUBLISHER }}
+      PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Decode the signing certificate
+        if: ${{ env.PFX_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codex-gpui.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          "CODEX_GPUI_SIGN_PFX=$pfx" >> $env:GITHUB_ENV
+      - name: Build the MSIX
+        shell: pwsh
+        run: tools/package-windows.ps1 dist
+      - name: Attach it to the release
+        shell: bash
+        run: gh release upload --clobber "$TAG" dist/*.msix
+  linux-x86_64:
+    # The AppImage self-updates from latest.json, which is signed with an Ed25519 key.
+    # Without the three secrets below the release ships no Linux build.
+    needs: release
+    runs-on: codex-gpui
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CODEX_GPUI_UPDATE_PRIVATE_KEY: ${{ secrets.CODEX_GPUI_UPDATE_PRIVATE_KEY }}
+      CODEX_GPUI_UPDATE_PUBLIC_KEY: ${{ secrets.CODEX_GPUI_UPDATE_PUBLIC_KEY }}
+      # The self-hosted runner has no FUSE device, so appimagetool unpacks itself and runs from there.
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - name: Install the GitHub CLI
+        run: command -v gh >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends gh; }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check the signing key is configured
+        id: gate
+        run: '[[ -n $CODEX_GPUI_UPDATE_PRIVATE_KEY && -n $CODEX_GPUI_UPDATE_PUBLIC_KEY ]] && echo run=1 >>"$GITHUB_OUTPUT" || echo "no update signing key; skipping the Linux build"'
+      - if: steps.gate.outputs.run
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          build-essential pkg-config clang cmake libssl-dev libzstd-dev
+          libfontconfig-dev libfreetype-dev libasound2-dev libxkbcommon-dev
+          libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev
+          libvulkan-dev libfuse2t64 xxd fakeroot file
+      - if: steps.gate.outputs.run
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.gate.outputs.run
+        name: Build the AppImage and sign the manifest
+        env:
+          CODEX_GPUI_UPDATE_FEED: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+        run: |
+          version=$(tools/version.sh)
+          [[ $TAG == "v$version" ]] || { echo "tag $TAG is not v$version" >&2; exit 1; }
+          cargo build --release -p app --bin codex-gpui
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          sudo mv appimagetool /usr/local/bin/appimagetool
+          appimage=codex-gpui-$version-x86_64.AppImage
+          tools/appimage.sh target/release/codex-gpui "$appimage"
+          tools/linux-manifest.sh "$appimage" "$version" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$appimage" latest.json
+          gh release upload --clobber "$TAG" "$appimage" latest.json
+      - if: steps.gate.outputs.run
+        name: Build the .deb and attach it
+        run: |
+          FORMATS=deb tools/package-linux.sh dist
+          gh release upload --clobber "$TAG" dist/*.deb

@@ -1,0 +1,26 @@
+[package]
+name = "bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-lock = "3"
+base64 = "0.23"
+parking_lot = "0.13"
+polling = "3"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+tungstenite = { path = "../../vendor/tungstenite", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+futures-lite = "2"
+log = { version = "0.4", features = ["std"] }
