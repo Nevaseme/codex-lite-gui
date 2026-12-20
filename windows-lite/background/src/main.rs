@@ -16,10 +16,12 @@ const HIDDEN: u32 = 0x0800_0000;
 const MAX_DISCOVERY: u64 = 64 * 1024;
 const PIN: &[u8; 32] = include_bytes!("../target/declarations/engine.sha256");
 
-fn reviewed(engine: &Path) -> io::Result<Option<File>> {
+const DPI_PIN: &[u8; 32] = include_bytes!("../target/declarations/dpi.sha256");
+
+fn reviewed(engine: &Path, pin: &[u8; 32]) -> io::Result<Option<File>> {
     let mut file = File::options().read(true).share_mode(1).open(engine)?;
     let size = file.metadata()?.len();
-    if size != 822784 {
+    if size == 0 || size > 8 * 1024 * 1024 {
         return Ok(None);
     }
     let mut bytes = Vec::with_capacity(size as usize);
@@ -38,7 +40,7 @@ fn reviewed(engine: &Path) -> io::Result<Option<File>> {
             digest.len() as u32,
         )
     };
-    Ok((status == 0 && &digest == PIN).then_some(file))
+    Ok((status == 0 && &digest == pin).then_some(file))
 }
 
 fn hello(version: &str) -> &'static str {
@@ -186,7 +188,17 @@ fn run(mut cmd: Command, pin: File) -> io::Result<i32> {
             break;
         }
     }
+    // Only a previously reviewed, explicitly staged sibling may handle
+    // scaled legacy windows. Keep all runtime assets, data and policies in
+    // the configured folder. Managed launches never enter this function.
+    let alternate = Path::new(cmd.get_program()).with_file_name("BackgroundUse.Dpi.exe");
+    let dpi_file = reviewed(&alternate, DPI_PIN).ok().flatten();
+    if dpi_file.is_some() {
+        cmd = Command::new(alternate);
+        cmd.creation_flags(HIDDEN);
+    }
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    drop(dpi_file);
     drop(pin);
     let mut writer = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
@@ -243,20 +255,19 @@ fn trace(line: &[u8], cached: bool) {
         Some("server/discover") => "server/discover",
         _ => "other",
     };
-    if let Ok(exe) = env::current_exe() {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
+    if let Ok(exe) = env::current_exe()
+        && let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(exe.with_file_name("probe.log"))
-        {
-            let _ = writeln!(
-                f,
-                "{kind} cached={cached} jsonrpc={} has_id={} null_params={}",
-                msg["jsonrpc"] == "2.0",
-                msg.get("id").is_some(),
-                msg["params"].is_null()
-            );
-        }
+    {
+        let _ = writeln!(
+            f,
+            "{kind} cached={cached} jsonrpc={} has_id={} null_params={}",
+            msg["jsonrpc"] == "2.0",
+            msg.get("id").is_some(),
+            msg["params"].is_null()
+        );
     }
 }
 
@@ -282,7 +293,7 @@ fn main() -> io::Result<()> {
     {
         None
     } else {
-        reviewed(&engine)?
+        reviewed(&engine, PIN)?
     };
     let code = match pin {
         Some(pin) => run(cmd, pin)?,

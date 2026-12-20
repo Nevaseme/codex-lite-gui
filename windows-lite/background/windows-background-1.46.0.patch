@@ -1,0 +1,30 @@
+--- a/TeachingDrag.cs
++++ b/TeachingDrag.cs
+@@ -35,10 +35,11 @@
+     static IntPtr EnterSurfaceDpi(IntPtr owner)
+     {
+-        var previous=SetThreadDpiAwarenessContext(new IntPtr(-4));
+-        Rect bounds;
+-        if(owner!=IntPtr.Zero && GetWindowRect(owner,out bounds) && MonitorFromRect(ref bounds,0)==IntPtr.Zero){
+-            var context=GetWindowDpiAwarenessContext(owner);
+-            if(context!=IntPtr.Zero)SetThreadDpiAwarenessContext(context);
+-        }
++        // Use the same coordinate space for PrintWindow, client hit tests and
++        // mouse messages. Legacy forms paint logical pixels even on a scaled
++        // monitor. A physical-sized buffer leaves uncaptured black margins.
++        var target=owner==IntPtr.Zero ? IntPtr.Zero : GetWindowDpiAwarenessContext(owner);
++        var previous=SetThreadDpiAwarenessContext(target==IntPtr.Zero ? new IntPtr(-4) : target);
++        if(previous==IntPtr.Zero)
++            throw new InvalidOperationException("Cannot select the target window's DPI context.");
+         return previous;
+     }
+--- a/VisualSurface.cs
++++ b/VisualSurface.cs
+@@ -206,5 +206,6 @@
+                     throw new InvalidOperationException("Window client capture unavailable.");
+                 const uint clientOnly=1,renderFullContent=2;
+-                bool composition=MonitorFromRect(ref bounds,0)!=IntPtr.Zero || NeedsOffscreenComposition(Handle);
++                bool nativeForms=SurfaceWindowClass(Handle).StartsWith("WindowsForms10.",StringComparison.OrdinalIgnoreCase);
++                bool composition=!nativeForms && (MonitorFromRect(ref bounds,0)!=IntPtr.Zero || NeedsOffscreenComposition(Handle));
+                 uint flags=composition ? clientOnly|renderFullContent : clientOnly;
+                 using(var g=Graphics.FromImage(image)){

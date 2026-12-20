@@ -24,6 +24,14 @@ The reviewed engine's response to `server/discover` allows Codex CLI 0.179.0 to 
 
 `window_buttons` reads only native button-class captions for a single known numeric PID and window_id. It enumerates up to 2,048 descendants and returns up to 64 direct captions on a visible, non-minimized window. It checks the PID, window, session and interactive desktop before and after reading. No input, screenshot, background window activation, state cache or global permission is involved. It cannot distinguish every owner-drawn check box from a push button, read arbitrary accessibility labels, or prove a control is absent. Do not infer clickability or use it to work around denied access. Use the existing tools for full application state or actions.
 
+## Legacy Windows Forms on scaled displays
+
+0.2.1 supports an optional companion built from [the two-file source patch](windows-background-1.46.0.patch) against Windows Background 1.46.0. It uses the target application's client coordinates for capture and pointer messages. It uses ordinary client painting for WindowsForms10 windows. WPF and WinUI keep the composition path. The change is scoped to the Windows Background surface functions. The separate upstream driver's screenshot code is unaffected.
+
+For a local rebuild, apply the patch once in the Windows Background checkout and use its build.ps1 with a new output directory. Review the resulting build before staging it under the name `BackgroundUse.Dpi.exe` beside the original `BackgroundUse.exe`. If the C# module ID changes, pass the reviewed SHA-256 via `prepare.py --dpi-sha256` and the original engine path. Generation requires that all four handshakes and complete original tool declarations match. No other runtime assets are replaced. A missing or different sibling falls back to the configured original server. Managed connections always launch the configured engine directly.
+
+For `canvas_probe.py`, install Pillow in the test environment and use the Windows Background test checkout. Pass the full path of the standalone front end with `--binary`. The test uses an isolated non-input desktop. Optional `--capture` writes a synthetic PNG to a new path and inspects 12 additional frames without requesting a drag.
+
 ## Verification
 
 `tests/background_contract.py` checks full catalog equivalence plus the single added tool, managed denial, large messages and handoff. `tests/background_probe.py` requires psutil and a Windows Background source checkout with its matching test helpers. It uses a temporary non-activating fixture. See [recorded results](../verification/7b3644f/README.md) for version and metric boundaries.

@@ -92,7 +92,7 @@ function Save-Tree([string]$stage){
             '^codex-session\.exe$' {if($child -eq $owned.Id){'broker'}else{'lite-tools'};break}
             '^codex\.exe$' {'CLI';break}
             '^windows-background-lite\.exe$' {'Windows Background Rust';break}
-            '^backgrounduse\.exe$' {'Windows Background';break}
+            '^backgrounduse(\.dpi)?\.exe$' {'Windows Background';break}
             '^node_repl\.exe$' {'Node REPL';break}
             '^node\.exe$|^npx\.exe$|^npm\.exe$' {if($labels[$child]){$labels[$child]}else{'Node.js'};break}
             'kiro' {'Kiro';break}
