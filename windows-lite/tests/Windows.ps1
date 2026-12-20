@@ -105,7 +105,13 @@ try{
         if($TraceMethods -and $session){$null=$session.WaitForExit(3000);Get-Content -LiteralPath "$root\methods.log" -Tail 25}
     }finally{
         foreach($name in $originalEnvironment.Keys){
-            [Environment]::SetEnvironmentVariable($name,$originalEnvironment[$name],'Process')
+            # PowerShell binds a null string argument as an empty string.
+            # An empty CODEX_GPUI_CWD is an invalid CreateProcess directory.
+            if($null -eq $originalEnvironment[$name]){
+                Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+            }else{
+                [Environment]::SetEnvironmentVariable($name,$originalEnvironment[$name],'Process')
+            }
         }
     }
 }
