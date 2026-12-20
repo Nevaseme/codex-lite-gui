@@ -3,7 +3,17 @@
 mod shared;
 #[path = "../../../windows-lite/firebase_request.rs"]
 mod firebase_request;
-pub(crate) use firebase_request::requests_firebase;
+#[path = "../../../windows-lite/plugin_modes.rs"]
+pub(crate) mod plugin_modes;
+
+pub(crate) fn requested_plugins(text: &str, cx: &App) -> Vec<String> {
+    let Some(settings) = cx.try_global::<crate::host_settings::Settings>() else {
+        return Vec::new();
+    };
+    let guard = settings.read_all();
+    let Some(modes) = guard.get(plugin_modes::KEY) else { return Vec::new() };
+    firebase_request::requested(text, plugin_modes::entries(modes))
+}
 use bridge::{Bridge, Event};
 use gpui::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

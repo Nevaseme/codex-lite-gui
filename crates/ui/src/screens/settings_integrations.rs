@@ -60,6 +60,11 @@ pub enum Action {
     TrustHooks(Vec<(String, String)>),
     /// `Open config file`: the hook's `sourcePath`.
     OpenHookConfig(String),
+    #[cfg(windows)]
+    SetLitePluginMode {
+        id: String,
+        mode: &'static str,
+    },
     SetPluginEnabled {
         plugin: Value,
         enabled: bool,
@@ -88,6 +93,9 @@ pub struct State {
     pub config_error: Option<String>,
     pub servers: Load<Arc<Value>>,
     pub plugins: Load<Arc<Value>>,
+    /// Only the local Lite host supplies this map. Remote hosts keep their own controls.
+    #[cfg(windows)]
+    pub lite_plugin_modes: Option<Arc<Value>>,
     pub marketplaces: Load<Arc<Value>>,
     pub hooks: Load<Arc<Value>>,
     pub apps: Load<Arc<Value>>,
@@ -254,6 +262,31 @@ pub fn plugin_name(plugin: &Value) -> &str {
         .filter(|s| !s.is_empty())
         .or_else(|| plugin["name"].as_str())
         .unwrap_or("")
+}
+
+#[cfg(windows)]
+fn selected_mode(plugin: &Value, modes: &Value) -> &'static str {
+    let id = plugin["id"].as_str().unwrap_or_default();
+    match modes[id].as_str() {
+        Some("demand") => "demand",
+        Some("always") => "always",
+        Some("off") => "off",
+        _ if plugin["enabled"] == true => "always",
+        _ => "off",
+    }
+}
+
+fn show_in_plugin_settings(plugin: &Value, state: &State) -> bool {
+    #[cfg(windows)]
+    if state.lite_plugin_modes.is_some() {
+        // Include installed bundled plugins even when the marketplace omits
+        // their cards. Respect server-side visibility restrictions.
+        return plugin["id"].as_str().is_some_and(|id| {
+            !id.is_empty() && !state.hidden_plugins.contains(id)
+                && !plugin["remotePluginId"].as_str().is_some_and(|k| state.hidden_plugins.contains(k))
+        });
+    }
+    visible_plugin(plugin, &state.hidden_plugins)
 }
 
 pub fn visible_plugin(plugin: &Value, hidden: &HashSet<String>) -> bool {
@@ -535,7 +568,7 @@ impl Manager {
     fn tab_counts(&self, state: &State) -> [(Tab, &'static str, usize); 5] {
         let plugin_count = match &state.plugins {
             Load::Ready(value) => plugins(value)
-                .filter(|plugin| visible_plugin(plugin, &state.hidden_plugins))
+                .filter(|plugin| show_in_plugin_settings(plugin, state))
                 .count(),
             _ => 0,
         };
@@ -939,6 +972,59 @@ impl Manager {
         )
     }
 
+    #[cfg(windows)]
+    fn mode_picker(
+        &self,
+        plugin: &Value,
+        modes: &Value,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = plugin["id"].as_str().unwrap_or_default();
+        let name = plugin_name(plugin);
+        let current = selected_mode(plugin, modes);
+        let hover = t.text_alpha_5;
+        let ja = crate::ja::enabled();
+        let options = [
+            ("always", if ja { "常時有効" } else { "Always" }),
+            ("demand", if ja { "必要時のみ起動" } else { "On demand" }),
+            ("off", if ja { "無効" } else { "Off" }),
+        ];
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(t.text_alpha_5)
+            .p(px(3.))
+            .gap(px(2.))
+            .children(options.into_iter().map(|(mode, label)| {
+                let selected = current == mode;
+                let key = id.to_owned();
+                div()
+                    .id(SharedString::from(format!("lite-plugin-{mode}-{id}")))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{name} {label}"))
+                    .aria_selected(selected)
+                    .h(px(26.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(t.background_panel))
+                    .when(!selected, |d| d.hover(move |d| d.bg(hover)))
+                    .child(text(label, 12., 18., 500., if selected { t.text } else { t.text_secondary }))
+                    .on_activate(window, cx, move |this, _, cx| {
+                        if !selected {
+                            dispatch(&this.state, Action::SetLitePluginMode { id: key.clone(), mode }, cx);
+                        }
+                    })
+            }))
+            .into_any_element()
+    }
+
     fn plugin_list(
         &self,
         state: &State,
@@ -956,8 +1042,9 @@ impl Manager {
         let query = self.query.to_lowercase();
         let mut plugins = plugins(value)
             .filter(|plugin| {
-                visible_plugin(plugin, &state.hidden_plugins)
+                show_in_plugin_settings(plugin, state)
                     && (plugin_name(plugin).to_lowercase().contains(&query)
+                        || plugin["id"].as_str().is_some_and(|id| id.to_lowercase().contains(&query))
                         || plugin["interface"]["shortDescription"]
                             .as_str()
                             .is_some_and(|description| description.to_lowercase().contains(&query)))
@@ -975,32 +1062,37 @@ impl Manager {
         let rows = plugins.into_iter().map(|plugin| {
             let name = plugin_name(plugin).to_owned();
             let enabled = plugin["enabled"] == true;
-            let value = plugin.clone();
             let id = plugin["id"].as_str().unwrap_or("").to_owned();
-            let toggle = switch(
-                SharedString::from(format!("plugin-enabled-{id}")),
-                enabled,
-                state.pending,
-                t,
-            )
-            .role(gpui::Role::Switch)
-            .aria_label(format!("Enable {name}"))
-            .aria_toggled(if enabled {
-                gpui::Toggled::True
+            #[cfg(windows)]
+            let local_modes = state.lite_plugin_modes.as_deref();
+            #[cfg(not(windows))]
+            let local_modes: Option<&Value> = None;
+            let toggle = if let Some(modes) = local_modes {
+                #[cfg(windows)]
+                { self.mode_picker(plugin, modes, t, window, cx) }
+                #[cfg(not(windows))]
+                { let _ = modes; unreachable!() }
             } else {
-                gpui::Toggled::False
-            })
-            .aria_disabled(state.pending)
-            .on_activate(window, cx, move |this, _, cx| {
-                dispatch(
-                    &this.state,
-                    Action::SetPluginEnabled {
-                        plugin: value.clone(),
-                        enabled: !enabled,
-                    },
-                    cx,
+                let value = plugin.clone();
+                switch(
+                    SharedString::from(format!("plugin-enabled-{id}")),
+                    enabled,
+                    state.pending,
+                    t,
                 )
-            });
+                .role(gpui::Role::Switch)
+                .aria_label(format!("Enable {name}"))
+                .aria_toggled(if enabled { gpui::Toggled::True } else { gpui::Toggled::False })
+                .aria_disabled(state.pending)
+                .on_activate(window, cx, move |this, _, cx| {
+                    dispatch(
+                        &this.state,
+                        Action::SetPluginEnabled { plugin: value.clone(), enabled: !enabled },
+                        cx,
+                    )
+                })
+                .into_any_element()
+            };
             let name_for_menu = id.clone();
             let mut logo = div()
                 .relative()
@@ -1045,8 +1137,19 @@ impl Manager {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(text(name.clone(), 14., 21., 500., t.text))
-                        .child(text(
+                        .child(text(name.clone(), 14., 21., 500., t.text).truncate())
+                        .when_some(local_modes, |d, modes| {
+                            let tag = id.split('@').next().unwrap_or_default();
+                            let description = plugin["interface"]["shortDescription"]
+                                .as_str().filter(|s| !s.is_empty()).unwrap_or(&id);
+                            let hint = if modes[id.as_str()] == "demand" {
+                                format!("@{tag}  ·  {description}")
+                            } else {
+                                description.to_owned()
+                            };
+                            d.child(text(hint, 12., 18., 400., t.text_tertiary).truncate())
+                        })
+                        .when(local_modes.is_none(), |d| d.child(text(
                             plugin["interface"]["shortDescription"]
                                 .as_str()
                                 .unwrap_or("")
@@ -1055,7 +1158,7 @@ impl Manager {
                             21.125,
                             430.,
                             t.text_tertiary,
-                        )),
+                        ))),
                 )
                 .child(toggle)
                 .on_mouse_down(
@@ -1068,7 +1171,23 @@ impl Manager {
                     }),
                 )
         });
-        div().flex().flex_col().gap(px(8.)).children(rows)
+        let body = div().flex().flex_col().gap(px(8.));
+        #[cfg(windows)]
+        let body = if state.lite_plugin_modes.is_some() {
+            let (title, hint) = if crate::ja::enabled() {
+                ("Lite のプラグイン起動設定",
+                 "変更は Lite を完全終了して開き直すと反映されます。必要時のみ起動するには、新しい会話の先頭で @名前 を指定します。公式版の設定は変更しません。")
+            } else {
+                ("Plugin startup in Lite",
+                 "Fully quit and reopen Lite to apply changes. Start a new chat with @name to load an on-demand plugin. Official Codex settings stay unchanged.")
+            };
+            body.child(
+                div().flex().flex_col().gap(px(4.)).px(px(8.)).pb(px(8.))
+                    .child(text(title, 14., 21., 500., t.text))
+                    .child(text(hint, 13., 20., 400., t.text_secondary).whitespace_normal())
+            )
+        } else { body };
+        body.children(rows)
     }
 
     fn app_list(
@@ -2533,5 +2652,20 @@ mod tests {
             Some(&direct)
         );
         assert_eq!(server_status(&statuses, "missing", &Value::Null), None);
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn lite_mode_uses_the_installed_default_until_overridden_by_full_id() {
+    use serde_json::json;
+    let a = json!({"id":"tool@one","enabled":true});
+    let b = json!({"id":"tool@two","enabled":false});
+    assert_eq!(selected_mode(&a, &json!({})), "always");
+    assert_eq!(selected_mode(&b, &json!({})), "off");
+    for mode in ["always", "demand", "off"] {
+        let modes = json!({"tool@two": mode});
+        assert_eq!(selected_mode(&a, &modes), "always");
+        assert_eq!(selected_mode(&b, &modes), mode);
     }
 }

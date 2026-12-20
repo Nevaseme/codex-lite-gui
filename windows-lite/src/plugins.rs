@@ -83,12 +83,101 @@ fn supported_runtime(version: &str) -> bool {
     )
 }
 
-pub(crate) fn apply(cmd: &mut Command) -> Option<Value> {
+#[derive(Default)]
+pub(crate) struct Policy {
+    demand: std::collections::BTreeSet<String>,
+    pub(crate) firebase: Option<Value>,
+}
+
+pub(crate) fn apply(cmd: &mut Command) -> Policy {
     if env::var_os("CODEX_LITE_ORIGINAL_MCP").is_some() {
-        return None;
+        return Policy::default();
     }
-    cmd.arg("-c")
-        .arg("plugins.build-ios-apps@openai-curated-remote.enabled=false");
+    let prefs = env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .and_then(|dir| fs::read(dir.join("codex-gpui/host-settings.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or_default();
+    let modes = &prefs[crate::plugin_modes::KEY];
+    let server = matches!(modes[FIREBASE].as_str(), Some("demand" | "always"))
+        .then(firebase_server)
+        .flatten();
+    Policy::launch(cmd, modes, server)
+}
+
+impl Policy {
+    fn launch(cmd: &mut Command, modes: &Value, server: Option<Value>) -> Self {
+        let mut policy = Self::default();
+        for (id, mode) in crate::plugin_modes::entries(modes) {
+            if id == FIREBASE
+                && mode != "off"
+                && let Some(value) = &server
+            {
+                // Preserve discovery of Firebase skills. The dedicated launcher
+                // is optional and only used for an explicitly opted-in profile.
+                cmd.arg("-c").arg(format!(
+                    "mcp_servers.firebase={{command={},args={},env={{IS_FIREBASE_MCP=\"true\"}},enabled={},startup_timeout_sec=45}}",
+                    value["command"], value["args"], mode == "always"
+                ));
+                if mode == "demand" {
+                    policy.firebase = Some(value.clone());
+                }
+                cmd.arg("-c").arg(format!("plugins.{id}.enabled=true"));
+                continue;
+            }
+            cmd.arg("-c")
+                .arg(format!("plugins.{id}.enabled={}", mode == "always"));
+            if mode == "demand" {
+                policy.demand.insert(id.to_owned());
+            }
+        }
+        policy
+    }
+
+    pub(crate) fn configure(&self, params: &mut Value) {
+        let Some(map) = params.as_object_mut() else {
+            return;
+        };
+        let requested = map.remove("litePlugins").unwrap_or_default();
+        let legacy = map.remove("liteFirebase");
+        if !params["threadSource"].is_null() {
+            return;
+        }
+        if !params["config"].is_null() && !params["config"].is_object() {
+            return;
+        }
+        let mut firebase = legacy == Some(Value::Bool(true));
+        for id in requested
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(32)
+            .filter_map(Value::as_str)
+        {
+            if id == FIREBASE {
+                firebase = true;
+            }
+            if !self.demand.contains(id) {
+                continue;
+            }
+            let prefix = format!("plugins.{id}.");
+            if params["config"].as_object().is_some_and(|cfg| {
+                cfg.keys().any(|k| {
+                    k == "plugins" || k.starts_with(&prefix) || k == prefix.trim_end_matches('.')
+                })
+            }) {
+                continue;
+            }
+            params["config"][format!("{prefix}enabled")] = json!(true);
+        }
+        if firebase && let Some(server) = self.firebase.as_ref() {
+            configure_firebase(params, server);
+        }
+    }
+}
+
+fn firebase_server() -> Option<Value> {
     if env::var_os("CODEX_PROFILE").is_some() {
         return None;
     }
@@ -107,9 +196,6 @@ pub(crate) fn apply(cmd: &mut Command) -> Option<Value> {
     if manifest["mcpServers"]["firebase"] != original() {
         return None;
     }
-    // Keep plugin skills discoverable. A dormant explicit entry takes precedence
-    // over the plugin command even during connection setup and global listing.
-    cmd.arg("-c").arg(r#"mcp_servers.firebase={command="npx",args=["-y","firebase-tools@latest","mcp","--dir","."],env={IS_FIREBASE_MCP="true"},enabled=false}"#);
     let mut value = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -121,15 +207,7 @@ pub(crate) fn apply(cmd: &mut Command) -> Option<Value> {
     Some(value)
 }
 
-pub(crate) fn configure(params: &mut Value, server: Option<&Value>) {
-    // Do not trust any command supplied as part of the signal.
-    let marker = params
-        .as_object_mut()
-        .and_then(|m| m.remove("liteFirebase"));
-    let Some(server) = server else { return };
-    if marker != Some(Value::Bool(true)) || !params["threadSource"].is_null() {
-        return;
-    }
+fn configure_firebase(params: &mut Value, server: &Value) {
     let cfg = &params["config"];
     if !cfg.is_null()
         && cfg.as_object().is_none_or(|m| {
@@ -187,8 +265,70 @@ fn preserve_existing_request_overrides_even_with_a_marker() {
         json!({"liteFirebase":true,"threadSource":"automation"}),
     ] {
         let old = params["config"].clone();
-        configure(&mut params, Some(&original()));
+        Policy {
+            firebase: Some(original()),
+            ..Default::default()
+        }
+        .configure(&mut params);
         assert!(params.get("liteFirebase").is_none());
         assert_eq!(old, params["config"]);
+    }
+}
+
+#[test]
+fn no_preferences_leave_every_plugin_untouched() {
+    for modes in [
+        Value::Null,
+        json!({}),
+        json!({"p@x.bad":"off","bad@x":"other"}),
+    ] {
+        let mut cmd = Command::new("codex");
+        let p = Policy::launch(&mut cmd, &modes, None);
+        assert_eq!(cmd.get_args().count(), 0);
+        assert!(p.demand.is_empty() && p.firebase.is_none());
+    }
+}
+
+#[test]
+fn per_plugin_modes_only_activate_explicit_demand_entries() {
+    let modes =
+        json!({"a@local":"always", "b@local":"off", "c@local":"demand", "c@other":"demand"});
+    let mut cmd = Command::new("codex");
+    let policy = Policy::launch(&mut cmd, &modes, None);
+    let args = cmd.get_args().collect::<Vec<_>>();
+    for expected in [
+        "plugins.a@local.enabled=true",
+        "plugins.b@local.enabled=false",
+        "plugins.c@local.enabled=false",
+        "plugins.c@other.enabled=false",
+    ] {
+        assert!(args.iter().any(|a| *a == expected));
+    }
+    let mut params = json!({"litePlugins":["a@local","c@other","b@local","unknown@x","c@local.enabled=false",{}]});
+    policy.configure(&mut params);
+    assert_eq!(params, json!({"config":{"plugins.c@other.enabled":true}}));
+    for mut params in [
+        json!({"threadSource":"automation"}),
+        json!({"config":{"plugins.c@local.enabled":false}}),
+        json!({"config":{"plugins":{}}}),
+        json!({"config":"invalid"}),
+    ] {
+        let old = params.clone();
+        params["litePlugins"] = json!(["c@local"]);
+        policy.configure(&mut params);
+        assert_eq!(params, old);
+    }
+}
+
+#[test]
+fn firebase_server_is_scoped_even_with_a_dedicated_launcher() {
+    for mode in ["off", "always", "demand"] {
+        let mut cmd = Command::new("codex");
+        let policy = Policy::launch(&mut cmd, &json!({(FIREBASE):mode}), Some(original()));
+        let mut params = json!({"litePlugins":[FIREBASE]});
+        policy.configure(&mut params);
+        assert!(params.get("litePlugins").is_none());
+        assert_eq!(params["config"][SERVER].is_object(), mode == "demand");
+        assert_eq!(cmd.get_args().count(), if mode == "off" { 2 } else { 4 });
     }
 }

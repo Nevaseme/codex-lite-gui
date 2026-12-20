@@ -43,7 +43,7 @@ public static class WindowSmoke {
    },IntPtr.Zero);
    return result;
  }
- [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,uint msg,IntPtr key,IntPtr arg);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr w,uint msg,IntPtr key,IntPtr arg);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
 }
 '@

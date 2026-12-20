@@ -41,6 +41,39 @@ impl Root {
         self.settings_integration_action(Action::Refresh, cx);
     }
 
+    #[cfg(windows)]
+    fn load_lite_plugin_modes(&mut self, cx: &mut Context<Self>) {
+        let local = self.host_id == "local" && !self.bridge.is_acp();
+        let modes = local.then(|| {
+            let value = cx.try_global::<crate::host_settings::Settings>()
+                .and_then(|s| s.read_all().get(crate::windows_lite::plugin_modes::KEY).cloned())
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            Arc::new(value)
+        });
+        self.settings_integrations.update(cx, |state, cx| {
+            state.lite_plugin_modes = modes;
+            cx.notify();
+        });
+    }
+
+    #[cfg(windows)]
+    fn save_lite_plugin_mode(&mut self, id: &str, mode: &str, cx: &mut Context<Self>) -> Result<()> {
+        use crate::windows_lite::plugin_modes;
+        ensure!(self.host_id == "local" && !self.bridge.is_acp(), "Local plugins only");
+        ensure!(plugin_modes::valid_id(id) && plugin_modes::valid_mode(mode), "Invalid plugin mode or ID");
+        let mut settings = cx.try_global::<crate::host_settings::Settings>()
+            .cloned().context("Lite settings unavailable")?;
+        settings.update(plugin_modes::KEY, |old| {
+            let mut modes = old.cloned().unwrap_or_else(|| json!({}));
+            ensure!(modes.is_object(), "Invalid Lite plugin settings");
+            modes[id] = json!(mode);
+            Ok(modes)
+        })?;
+        self.load_lite_plugin_modes(cx);
+        Ok(())
+    }
+
     pub(crate) fn invalidate_settings_integrations(&mut self, cx: &mut Context<Self>) {
         self.security_access_task = None;
         self.settings_integration_task = None;
@@ -88,6 +121,35 @@ impl Root {
     }
 
     fn settings_integration_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            // An account update clears the manager state before refreshing it.
+            // Restore the local policy before any plugin rows can reappear.
+            if matches!(&action, Action::Refresh) {
+                self.load_lite_plugin_modes(cx);
+            }
+            let local = self.host_id == "local" && !self.bridge.is_acp();
+            let change = match &action {
+                Action::SetLitePluginMode { id, mode } => Some((id.as_str(), *mode)),
+                // A stale two-state control must never edit the shared config.
+                Action::SetPluginEnabled { plugin, enabled } if local => Some((
+                    plugin["id"].as_str().unwrap_or_default(),
+                    if *enabled { "always" } else { "off" },
+                )),
+                _ => None,
+            };
+            if let Some((id, mode)) = change {
+                if let Err(error) = self.save_lite_plugin_mode(id, mode, cx) {
+                    let message = if ui::ja::enabled() {
+                        format!("プラグイン設定を保存できませんでした。{error}")
+                    } else {
+                        format!("Could not save plugin preferences. {error}")
+                    };
+                    self.toast(Toast::danger(message), cx);
+                }
+                return;
+            }
+        }
         if let Action::OpenHookConfig(path) = &action {
             // shortcut: a remote host's file cannot open in a local editor; name it until
             // remote editing exists.
@@ -671,6 +733,8 @@ async fn execute(
             .await?;
         }
         Action::TrustHooks(hooks) => trust_hooks(bridge, hooks, roots).await?,
+        #[cfg(windows)]
+        Action::SetLitePluginMode { .. } => anyhow::bail!("Local mode must not change shared settings"),
         Action::SetPluginEnabled { plugin, enabled } => {
             set_plugin_enabled(bridge, host, plugin, *enabled).await?;
         }

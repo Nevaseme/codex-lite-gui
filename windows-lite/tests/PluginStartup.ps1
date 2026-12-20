@@ -10,6 +10,13 @@ $env:CODEX_BIN=(Get-Command codex.exe).Source
 $initial=(Get-FileHash -LiteralPath "$env:CODEX_HOME/config.toml").Hash
 $root=New-Item -Type Directory -Path (Join-Path $env:TEMP ('ltp-'+[guid]::NewGuid().ToString('N').Substring(0,8)))
 $env:APPDATA=(New-Item -Type Directory -Path "$root/app").FullName
+$folder=New-Item -Type Directory -Path "$env:APPDATA/codex-gpui"
+@{'lite-plugin-modes'=@{
+    'firebase@openai-curated-remote'='demand'
+    'build-ios-apps@openai-curated-remote'='off'
+    'plan@openai-bundled'='always'
+    'figma@openai-curated-remote'='demand'
+}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$folder/host-settings.json" -Encoding utf8NoBOM
 $seq=0
 $socket=$null
 function Invoke-PluginProbe([string]$method,$params) {
@@ -64,12 +71,16 @@ try {
     $null=Invoke-PluginProbe 'initialize' @{}
     $writer.WriteLine('{"method":"initialized"}')
     $cfg=(Invoke-PluginProbe 'config/read' @{}).config
-    if($cfg.plugins['build-ios-apps@openai-curated-remote'].enabled -ne $false -or $cfg.mcp_servers.firebase.enabled -ne $false){throw 'Missing default mask'}
+    if($cfg.plugins['build-ios-apps@openai-curated-remote'].enabled -ne $false -or $cfg.mcp_servers.firebase.enabled -ne $false){throw 'Missing individual overrides'}
+    if($cfg.plugins['plan@openai-bundled'].enabled -ne $true -or $cfg.plugins['figma@openai-curated-remote'].enabled -ne $false){
+        throw 'Incorrect generic plugin overrides'
+    }
+    Write-Host 'Independent plugin overrides verified'
     $first=Get-SkillCounts
     foreach($on in $false,$true,$false) {
         $starts=@()
         $request=@{ephemeral=$true;cwd=$root.FullName}
-        if($on){$request.liteFirebase=$true}
+        if($on){$request.litePlugins=@('firebase@openai-curated-remote')}
         $id=(Invoke-PluginProbe 'thread/start' $request).thread.id
         if(!$id){throw 'Missing temporary thread'}
         $status=Invoke-PluginProbe 'mcpServerStatus/list' @{threadId=$id;serverName='firebase';detail='toolsAndAuthOnly';limit=120}

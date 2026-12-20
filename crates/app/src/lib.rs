@@ -9359,13 +9359,17 @@ async fn resume_params(
     id: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<Value> {
-    let (host, source, computer_use, needs_tools, firebase) = this.update(cx, |this, _| {
+    let (host, source, computer_use, needs_tools, plugins) = this.update(cx, |this, _cx| {
         #[cfg(windows)]
-        let firebase = this.host_id == "local" && !this.bridge.is_acp()
-            && this.threads.iter().find(|t| t.id == id)
-                .is_some_and(|t| windows_lite::requests_firebase(&t.preview));
+        let plugins = if this.host_id == "local" && !this.bridge.is_acp() {
+            this.threads.iter().find(|t| t.id == id)
+                .map(|t| windows_lite::requested_plugins(&t.preview, _cx))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         #[cfg(not(windows))]
-        let firebase = false;
+        let plugins = Vec::<String>::new();
         (
             this.host.clone(),
             this.automation_threads.contains(id).then_some("automation"),
@@ -9374,7 +9378,7 @@ async fn resume_params(
                 && this.legacy_tool_threads.contains(id)
                 && this.config["mcp_servers"]["codex_lite"].is_null()
                 && std::env::var_os("CODEX_LITE_NO_COMPAT_TOOLS").is_none(),
-            firebase,
+            plugins,
         )
     })?;
     let thread_id = id.to_owned();
@@ -9390,8 +9394,8 @@ async fn resume_params(
     if needs_tools && source.is_none() {
         params["liteToolCatalog"] = json!(crate::browser::tools());
     }
-    if firebase && source.is_none() {
-        params["liteFirebase"] = json!(true);
+    if !plugins.is_empty() && source.is_none() {
+        params["litePlugins"] = json!(plugins);
     }
     if let Some(config) = config {
         this.update_in(cx, |this, window, cx| this.listen_to_app_tools(window, cx))?;

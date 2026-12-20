@@ -28,6 +28,11 @@ $root=New-Item -Type Directory -Path (Join-Path $env:TEMP ('ltd-'+[guid]::NewGui
 $dest=New-Item -Type Directory -Path (Join-Path "$PSScriptRoot/../../target/measurements" $root.Name)
 $env:APPDATA="$root/app"
 [void](New-Item -Type Directory -Path $env:APPDATA)
+if($CheckDormantPlugins){
+    $folder=New-Item -Type Directory -Path "$env:APPDATA/codex-gpui"
+    @{'lite-plugin-modes'=@{'firebase@openai-curated-remote'='demand';'build-ios-apps@openai-curated-remote'='off'}} |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$folder/host-settings.json" -Encoding utf8NoBOM
+}
 $seq=0
 $worker=$null
 $workerStarted=$false

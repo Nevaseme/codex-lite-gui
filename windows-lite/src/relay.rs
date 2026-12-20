@@ -98,7 +98,7 @@ struct Call {
     opening_tools: Option<Box<str>>,
 }
 pub struct Hub {
-    pub(crate) firebase: Option<Value>,
+    pub(crate) plugins: crate::plugins::Policy,
     pub(crate) tools: crate::chat_tools::Catalog,
     idle: crate::idle::Idle,
     input: SyncSender<Value>,
@@ -122,7 +122,7 @@ fn send(p: &Peer, v: &Value) -> bool {
 impl Hub {
     pub fn new(input: SyncSender<Value>) -> Self {
         Self {
-            firebase: None,
+            plugins: Default::default(),
             tools: Default::default(),
             idle: Default::default(),
             input,
@@ -386,9 +386,9 @@ impl Hub {
             return true;
         }
         if matches!(v["method"].as_str(), Some("thread/start" | "thread/resume"))
-            && v["params"].get("liteFirebase").is_some()
+            && (v["params"].get("liteFirebase").is_some() || v["params"].get("litePlugins").is_some())
         {
-            crate::plugins::configure(&mut v["params"], self.firebase.as_ref());
+            self.plugins.configure(&mut v["params"]);
         }
         let mut opening_tools = None;
         if v["method"] == "thread/resume" && v["params"].get("liteToolCatalog").is_some() {
@@ -584,7 +584,7 @@ mod tests {
         let config = json!({"command":"test","enabled":true});
         for method in ["thread/start", "thread/resume"] {
             for (available, requested) in [(false,true), (true,true), (true,false)] {
-                h.firebase = available.then(|| config.clone());
+                h.plugins.firebase = available.then(|| config.clone());
                 let mut params = json!({"config":{"mcp_servers.codex_lite":{"enabled":true}}});
                 if requested { params["liteFirebase"] = json!(true); }
                 assert!(h.request(1, json!({"id":1,"method":method,"params":params})));
@@ -760,7 +760,7 @@ mod tests {
             if p == 1 {
                 let warmup = rx.recv().unwrap();
                 assert_eq!(warmup["method"], "plugin/installed");
-                h.line(&json!({"id":warmup["id"],"result":{}}).to_string());
+                h.line(json!({"id":warmup["id"],"result":{}}).to_string());
             }
             let request = rx.recv().unwrap();
             assert_eq!(request["method"], "skills/list");
@@ -777,7 +777,7 @@ mod tests {
             json!({"method":"skills/list","id":43,"params":{"cwds":["C:/work"]}}),
         );
         let prime = rx.recv().unwrap();
-        h.line(&json!({"id":prime["id"],"error":{"code":-32601}}).to_string());
+        h.line(json!({"id":prime["id"],"error":{"code":-32601}}).to_string());
         assert_eq!(rx.recv().unwrap()["method"], "skills/list");
         assert!(h.warming.is_none());
     }
@@ -788,7 +788,7 @@ mod tests {
         h.request(4, json!({"id":"gui-7","method":"thread/read"}));
         let id = rx.recv().unwrap()["id"].clone();
         let payload = r#"{"text":"日本語","number":9007199254740993}"#;
-        h.line(&format!("{{\"id\":{id},\"result\":{payload}}}"));
+        h.line(format!("{{\"id\":{id},\"result\":{payload}}}"));
         let packet = client.recv().unwrap();
         assert!(packet.contains(payload));
         assert!(packet.contains("gui-7"));
