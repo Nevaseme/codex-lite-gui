@@ -78,6 +78,8 @@
             document.title.slice(0,512) + '\n' + pieces.join('\n');
     }
     if (action === 'read') return pageText(value,false);
+    const submitText = doc => clean(doc.title) + '\n' + (doc.body?.innerText ?? '').slice(0, 1400);
+    if (action === 'submit_result') return submitText(document);
     if (action === 'wait') return pageText(value,true);
     function inspect(needle='', diff=false) {
         const items = new Map();
@@ -195,9 +197,13 @@
             key !== identity(submit) || !safeButton(submit) || (e.form && e.form !== submit.form)) {
             throw Error('Form changed after typing. Inspect before submitting.');
         }
+        const before = submitText(e.ownerDocument);
         submit.click();
-        return 'Clicked once. Page text:\n' + clean(e.ownerDocument.title) + '\n' +
-            (e.ownerDocument.body?.innerText ?? '').slice(0, 1400);
+        const current = submitText(e.ownerDocument);
+        // A native form navigates only after this script returns. Never replay
+        // the click when waiting for the resulting document.
+        if (before === current && e.ownerDocument === document) return 'pending\n' + before;
+        return 'Clicked once. Page text:\n' + current;
     }
     if (action === 'select' && e.matches('select:not([multiple])')) {
         const choices = Array.from(e.options).filter(o => o.label === value && !o.matches(':disabled'));

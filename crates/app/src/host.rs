@@ -44,6 +44,7 @@ use ui::screens::sidebar::Project;
 use url::Url;
 
 mod app_tools;
+mod state_fields;
 pub use app_tools::{AppToolEvents, AppTools, ToolEvent};
 mod automation_schedule;
 pub mod automation_source;
@@ -853,6 +854,10 @@ pub fn response_wire(response: &Value) -> &Value {
 
 /// Decodes a JSON response without turning HTTP errors or binary bodies into empty data.
 pub fn json_body(response: &Value) -> Result<Value> {
+    Ok(serde_json::from_str(json_body_text(response)?)?)
+}
+
+pub(crate) fn json_body_text(response: &Value) -> Result<&str> {
     let response = response_wire(response);
     if response["responseType"] == "error" {
         bail!("host error {}: {}", response["status"], response["error"]);
@@ -864,7 +869,7 @@ pub fn json_body(response: &Value) -> Result<Value> {
         .or_else(|| response.get("body"))
         .and_then(Value::as_str)
         .context("host response has no JSON body")?;
-    Ok(serde_json::from_str(body)?)
+    Ok(body)
 }
 
 pub struct LocalHost {
@@ -958,6 +963,22 @@ impl LocalHost {
         host
     }
 
+    fn read_global_fields(&self, keys: &[&str], projects: bool, overlay: bool) -> Result<Value> {
+        let path = self.home.join(".codex-global-state.json");
+        let mut state = match fs::read(path) {
+            Ok(bytes) => state_fields::select(&bytes, keys, projects)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(error) => return Err(error.into()),
+        };
+        if overlay && cfg!(windows) && !cfg!(test)
+            && let Ok(bytes) = fs::read(self.home.join(".codex-lite-state.json"))
+            && let Value::Object(fields) = state_fields::select(&bytes, keys, projects)?
+        {
+            state.as_object_mut().expect("projected object").extend(fields);
+        }
+        Ok(state)
+    }
+
     fn read_global_state(&self) -> Result<Value> {
         let path = self.home.join(".codex-global-state.json");
         let contents = match fs::read(&path) {
@@ -985,7 +1006,7 @@ impl LocalHost {
     /// `getPendingArchives` over the original's persisted queue: the entries of `owner` for this
     /// host's `thread_id` that are neither completed, detaching nor failed.
     fn queued_archives(&self, owner: &str, thread_id: &str) -> Result<Vec<PendingArchive>> {
-        let state = self.read_global_state()?;
+        let state = self.read_global_fields(&["electron-managed-worktree-archives"], false, true)?;
         Ok(state["electron-managed-worktree-archives"]
             .as_array()
             .into_iter()
@@ -1794,7 +1815,9 @@ impl Host for LocalHost {
                 true,
             ));
         }
-        let state = self.read_global_state()?;
+        let state = self.read_global_fields(
+            &["local-projects", "pinned-project-ids", "project-order"], true, true,
+        )?;
         project_rows(&state, &self.home, |path, _| {
             Ok(Some(Path::new(path).exists()))
         })
@@ -1802,7 +1825,9 @@ impl Host for LocalHost {
 
     fn terminal_workspaces(&self, thread_id: &str, cwd: &str) -> Result<Vec<String>> {
         let state = match fs::read(self.home.join(".codex-global-state.json")) {
-            Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes)?),
+            Ok(bytes) => Some(state_fields::select(
+                &bytes, &["local-projects", "thread-project-assignments"], false,
+            )?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
@@ -2074,7 +2099,7 @@ impl Host for LocalHost {
     }
 
     fn thread_emojis(&self) -> Result<Vec<(String, String)>> {
-        let state = self.read_global_state()?;
+        let state = self.read_global_fields(&["sidebar-thread-metadata"], false, true)?;
         let Some(metadata) = state["sidebar-thread-metadata"].as_object() else {
             return Ok(Vec::new());
         };
@@ -2138,7 +2163,7 @@ impl Host for LocalHost {
             "get-global-state" => {
                 let key = params["key"].as_str().context("missing global state key")?;
                 let value = self
-                    .read_global_state()?
+                    .read_global_fields(&[key], false, true)?
                     .get_mut(key)
                     .map(Value::take)
                     .unwrap_or(Value::Null);
@@ -2465,7 +2490,9 @@ impl CloudHost {
                 "status": status, "error": error, "responseStatus": null
             }),
         };
-        Ok(json!({"value": value, "fn": false, "calls": []}))
+        let mut result = json!({"fn": false, "calls": []});
+        result["value"] = value;
+        Ok(result)
     }
 
     /// The original's `performDesktopFetch` for one request, with its single 401 retry.
@@ -3003,11 +3030,15 @@ fn wire(
     if (200..300).contains(&status) || status == 304 || return_error_response {
         let mut wire = json!({"status": status, "statusText": "", "headers": headers});
         if text {
-            wire["body"] = String::from_utf8_lossy(&bytes).into_owned().into();
+            wire["body"] = String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+                .into();
         } else {
             wire["base64"] = STANDARD.encode(&bytes).into();
         }
-        return Ok(json!({"response": {"__response": wire}}));
+        let mut result = json!({"response": {}});
+        result["response"]["__response"] = wire;
+        return Ok(result);
     }
     let error = if bytes.is_empty() {
         format!("Request failed with status {status}")

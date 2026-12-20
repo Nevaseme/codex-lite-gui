@@ -91,6 +91,7 @@ impl Peer {
     }
 }
 struct Call {
+    trace: Option<(Box<str>, std::time::Instant)>,
     peer: usize,
     id: Value,
     starting_thread: Option<String>,
@@ -214,6 +215,9 @@ impl Hub {
                     return;
                 }
                 if let Some(call) = self.calls.remove(&id) {
+                    if let Some((method, start)) = call.trace {
+                        eprintln!("response {method} {} bytes {} us", line.len(), start.elapsed().as_micros());
+                    }
                     // A window can disappear after the reply but before turn/started.
                     // Never allow an idle quit during this gap, even with no UI.
                     if let Some(thread) = call.starting_thread
@@ -437,6 +441,7 @@ impl Hub {
             self.calls.insert(
                 self.seq,
                 Call {
+                    trace: trace_call(&v),
                     peer,
                     id,
                     starting_thread,
@@ -518,6 +523,14 @@ impl Hub {
         }
         self.broadcast(&v);
     }
+}
+
+fn trace_call(packet: &Value) -> Option<(Box<str>, std::time::Instant)> {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*TRACE.get_or_init(|| std::env::var_os("CODEX_LITE_TRACE_METHODS").is_some()) {
+        return None;
+    }
+    Some((packet["method"].as_str()?.into(), std::time::Instant::now()))
 }
 
 #[cfg(test)]

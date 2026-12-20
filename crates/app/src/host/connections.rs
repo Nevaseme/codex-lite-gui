@@ -20,7 +20,9 @@ impl LocalHost {
 
     pub fn saved_connections(&self) -> Result<SavedConnections> {
         let state = match fs::read(self.home.join(".codex-global-state.json")) {
-            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
+            Ok(bytes) => super::state_fields::select(&bytes, &[
+                SAVED, AUTO_CONNECT, SETUP_COMPLETE, "remote-host-globe-color-by-host-id"
+            ], false)?,
             Err(error) if error.kind() == ErrorKind::NotFound => json!({}),
             Err(error) => return Err(error).context("read remote connections"),
         };

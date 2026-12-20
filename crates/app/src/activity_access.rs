@@ -10,6 +10,9 @@ use gpui::{AppContext as _, BorrowAppContext as _, Context, Task};
 use serde_json::Value;
 use std::sync::Arc;
 
+#[path = "activity_gates.rs"]
+mod gates;
+
 #[derive(Default)]
 pub(super) struct Runtime {
     pub account: Option<Account>,
@@ -48,7 +51,8 @@ fn feature(host: &dyn host::Host, identity: Option<&host::Identity>) -> Result<(
         host.identity().as_ref() == identity,
         "Activity account changed during the request"
     );
-    let payload = chatgpt::payload(host::json_body(&response)?)?;
+    let payload = gates::read(host::json_body_text(&response)?, Gate::ActivityFeature.id(),
+                              bridge::security::ROLLOUT_GATE)?;
     Ok((Gate::ActivityFeature.enabled(&payload), payload))
 }
 

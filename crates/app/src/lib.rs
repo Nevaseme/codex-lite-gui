@@ -1450,17 +1450,7 @@ impl Root {
                 .initialize("codex-gpui", env!("CARGO_PKG_VERSION"))
                 .await?;
             let acp = bridge.is_acp();
-            let (account, threads) = if acp {
-                (None, bridge.thread_list().await)
-            } else {
-                // Independent requests, multiplexed over the same initialized bridge.
-                let (account, threads) = futures_lite::future::zip(
-                    bridge.account_read(),
-                    bridge.thread_list(),
-                ).await;
-                (Some(account), threads)
-            };
-            let (mut catalog, config, skills) = if acp {
+            let (account, threads, mut catalog, config, skills, profiles, modes) = if acp {
                 // The picker's one row says the agent picks: an empty id sends no model, and
                 // an empty effort shows no effort label.
                 let model = Model {
@@ -1482,35 +1472,39 @@ impl Root {
                 let config = ConfigReadResponse {
                     config: json!({ "model_reasoning_effort": "" }),
                 };
-                (ModelCatalog { data }, config, Value::Null)
+                (None, bridge.thread_list().await, ModelCatalog { data }, config,
+                 Value::Null, Value::Null, Value::Null)
             } else {
-                let ((catalog, config), skills) = futures_lite::future::zip(
-                    futures_lite::future::zip(
-                        bridge.request::<_, ModelCatalog>("model/list", json!({})),
-                        bridge.request::<_, ConfigReadResponse>("config/read", json!({ "includeLayers": false, "cwd": cwd })),
+                use futures_lite::future::zip;
+                // Recents can take hundreds of ms. Only the permission checks
+                // depend on account/read. Keep that order, but don't serialize
+                // unrelated catalog queries behind either round trip.
+                let account_and_profiles = async {
+                    let account = bridge.account_read().await;
+                    let signed_in = matches!(&account, Ok(a) if a.account.is_some());
+                    let profiles = permissions::list_profiles(&bridge, &cwd, signed_in)
+                        .await
+                        .unwrap_or_else(|error| {
+                            eprintln!("codex-gpui: permission profiles: {error:#}");
+                            Value::Null
+                        });
+                    (account, profiles)
+                };
+                let (((account, profiles), threads), ((catalog, config), (skills, modes))) = zip(
+                    zip(account_and_profiles, bridge.thread_list()),
+                    zip(
+                        zip(
+                            bridge.request::<_, ModelCatalog>("model/list", json!({})),
+                            bridge.request::<_, ConfigReadResponse>("config/read", json!({ "includeLayers": false, "cwd": cwd })),
+                        ),
+                        zip(
+                            bridge.request("skills/list", json!({ "cwds": [cwd] })),
+                            bridge.request("collaborationMode/list", json!({})),
+                        ),
                     ),
-                    bridge.request("skills/list", json!({ "cwds": [cwd] })),
                 ).await;
-                (catalog?, config?, skills.unwrap_or(Value::Null))
-            };
-            let profiles = if acp {
-                Value::Null
-            } else {
-                let signed_in = matches!(&account, Some(Ok(a)) if a.account.is_some());
-                permissions::list_profiles(&bridge, &cwd, signed_in)
-                    .await
-                    .unwrap_or_else(|error| {
-                        eprintln!("codex-gpui: permission profiles: {error:#}");
-                        Value::Null
-                    })
-            };
-            let modes = if acp {
-                Value::Null
-            } else {
-                bridge
-                    .request("collaborationMode/list", json!({}))
-                    .await
-                    .unwrap_or(Value::Null)
+                (Some(account), threads, catalog?, config?, skills.unwrap_or(Value::Null),
+                 profiles, modes.unwrap_or(Value::Null))
             };
             this.update_in(cx, |this, window, cx| {
                 this._update_policy = updater::poll_policy(bridge.clone(), cx);

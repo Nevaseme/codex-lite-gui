@@ -7,8 +7,9 @@ $target = Join-Path $workspace 'target\x86_64-pc-windows-msvc\release'
 $deps = Join-Path $target deps
 $file = Join-Path $workspace 'target\browser-probe.exe'
 $flags = @('--edition=2024', '--target', 'x86_64-pc-windows-msvc', '-L', "dependency=$deps", '-L', "dependency=$workspace\target\release\deps")
+. "$PSScriptRoot/ReleaseLibrary.ps1"
 foreach($library in 'gpui','gpui_platform','theme','ui') {
-    $f = Get-ChildItem -LiteralPath $deps -Filter "lib$library-*.rlib" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $f = Get-LiteReleaseLibrary $deps $library
     if(!$f){ throw 'Build the release app first.' }
     $flags += @('--extern', "$library=$($f.FullName)")
 }

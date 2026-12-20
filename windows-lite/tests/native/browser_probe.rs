@@ -24,7 +24,7 @@ fn main() {
                 } else if file {
                     "fixture"
                 } else {
-                    r#"<!doctype html><meta charset="utf-8"><title>Local browser test</title><body style="background:#102f58;color:white"><h1>fixture</h1><input id="field"><button onclick="document.title=document.querySelector('input').value">Go</button><a href="/dl" download>Download</a><select><option>Blue</option><option>Green</option></select><input type="password" id="secret"><button hidden>Hidden</button><div style="height:180vh"></div><button>End</button></body>"#
+                    r#"<!doctype html><meta charset="utf-8"><title>Local browser test</title><body style="background:#102f58;color:white"><h1>fixture</h1><input id="field"><button onclick="const v=document.querySelector('input').value; if(v==='pending'){window.submitCount=(window.submitCount||0)+1;setTimeout(()=>document.title='confirmed-'+window.submitCount,100)}else document.title=v">Go</button><a href="/dl" download>Download</a><select><option>Blue</option><option>Green</option></select><input type="password" id="secret"><button hidden>Hidden</button><div style="height:180vh"></div><button>End</button></body>"#
                 };
                 let headers = if file {
                     "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=Lite-local-probe.txt"
@@ -128,6 +128,18 @@ fn setup(url: String, win: &mut gpui::Window, cx: &mut gpui::Context<BrowserTab>
         assert_eq!(run("document.querySelector('input').value",cx).await.unwrap(),"");
         let sent=run(&op(r#"'fill_submit','@1.1','["sent-once","@1.2"]'"#),cx).await.unwrap();
         assert!(sent.contains("sent-once"));
+        assert!(sent.starts_with("Clicked once."));
+        let pending=run(&op(r#"'fill_submit','@1.1','["pending","@1.2"]'"#),cx).await.unwrap();
+        let before=pending.strip_prefix("pending\n").unwrap_or_else(||panic!("expected delayed result, got {pending:?}"));
+        assert!(before.contains("sent-once"));
+        cx.background_executor().timer(std::time::Duration::from_millis(240)).await;
+        for _ in 0..2 {
+            let page=run(&op("'submit_result'"),cx).await.unwrap();
+            assert!(page.starts_with("confirmed-1\n"));
+            assert_ne!(page,before);
+        }
+        run("document.title='sent-once'; 'ready'", cx).await.unwrap();
+        println!("PASS delayed result without repeating the click");
         run("document.querySelector('input').addEventListener('input',()=>document.querySelector('button').textContent='New action',{once:true}); 'ready'", cx).await.unwrap();
         assert!(run(&op(r#"'fill_submit','@1.1','["must-not-submit","@1.2"]'"#),cx).await.is_err());
         assert_eq!(run("document.title",cx).await.unwrap(), "sent-once");
