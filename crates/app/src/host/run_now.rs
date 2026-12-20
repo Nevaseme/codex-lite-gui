@@ -14,7 +14,7 @@ use super::{automation_schedule, git};
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OpenFlags, OptionalExtension as _, params};
 use serde_json::{Value, json};
-use std::{fs, process::Command};
+use std::fs;
 
 /// `N.automationModel`, the model the original falls back to.
 const AUTOMATION_MODEL: &str = "gpt-6.1-sol";
@@ -358,7 +358,7 @@ pub(super) fn model_settings(item: &Value, models: &[Value]) -> (String, Value) 
 }
 
 fn git(dir: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = crate::process::background("git")
         .arg("-C")
         .arg(dir)
         .args(args)

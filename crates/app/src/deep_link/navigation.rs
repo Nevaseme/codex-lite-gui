@@ -249,7 +249,7 @@ fn linked_project(
         .filter(|project| !project.missing)
         .find_map(|project| {
             let root = project.root.as_ref()?;
-            let output = std::process::Command::new("git")
+            let output = crate::process::background("git")
                 .args(["-C", root.as_ref(), "remote", "get-url", "origin"])
                 .output()
                 .ok()?;

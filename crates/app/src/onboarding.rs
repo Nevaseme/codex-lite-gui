@@ -565,7 +565,7 @@ fn create_project(documents: &Path) -> Result<PathBuf> {
         });
         match std::fs::create_dir(&root) {
             Ok(()) => {
-                let git = std::process::Command::new("git")
+                let git = crate::process::background("git")
                     .args(["init", "--quiet"])
                     .current_dir(&root)
                     .status();

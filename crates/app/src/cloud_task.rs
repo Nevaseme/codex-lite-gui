@@ -972,7 +972,7 @@ fn run(
 fn local_target(roots: &[SharedString], clone_url: Option<&str>) -> Option<LocalTarget> {
     let key = repository_key(clone_url?);
     for root in roots {
-        let Ok(origins) = std::process::Command::new("git")
+        let Ok(origins) = crate::process::background("git")
             .args(["-C", root.as_ref(), "remote", "-v"])
             .output()
         else {
@@ -997,7 +997,7 @@ fn local_target(roots: &[SharedString], clone_url: Option<&str>) -> Option<Local
 }
 
 fn local_branch(root: &str) -> Option<String> {
-    std::process::Command::new("git")
+    crate::process::background("git")
         .args(["-C", root, "branch", "--show-current"])
         .output()
         .ok()

@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use std::{
     io::Write as _,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 const CONTENT_TYPE: &str = "application/gzip";
@@ -30,7 +30,7 @@ pub(crate) struct Snapshot {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
+    let output = crate::process::background("git")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -122,7 +122,7 @@ fn pack_files(root: &Path, tarball: &Path) -> Result<()> {
         names.write_all(&[0])?;
     }
     names.flush()?;
-    let output = Command::new("tar")
+    let output = crate::process::background("tar")
         .args(["--null", "-czf"])
         .arg(tarball)
         .arg("-C")
@@ -276,6 +276,7 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
     use super::*;
     use std::{io::Read as _, net::TcpListener, sync::Mutex};
 

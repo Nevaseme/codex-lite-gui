@@ -180,7 +180,7 @@ pub fn ssh_command(connection: &Connection) -> Result<Command> {
             .hostname
             .as_deref()
             .context("WSL distribution is missing")?;
-        let mut command = Command::new("wsl.exe");
+        let mut command = crate::process::background("wsl.exe");
         command.args([
             "--distribution",
             distro,
@@ -191,7 +191,7 @@ pub fn ssh_command(connection: &Connection) -> Result<Command> {
         ]);
         return Ok(command);
     }
-    let mut command = Command::new("ssh");
+    let mut command = crate::process::background("ssh");
     command.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]);
     let target = if let Some(alias) = &connection.alias {
         alias
@@ -222,7 +222,10 @@ pub fn discover_wsl() -> Result<Vec<Connection>> {
     if !cfg!(target_os = "windows") {
         return Ok(Vec::new());
     }
-    let output = match Command::new("wsl.exe").args(["--list", "--quiet"]).output() {
+    let output = match crate::process::background("wsl.exe")
+        .args(["--list", "--quiet"])
+        .output()
+    {
         Ok(output) => output,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error).context("Could not discover WSL connections"),

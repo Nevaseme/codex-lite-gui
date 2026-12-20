@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{Read as _, Seek as _},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -89,7 +89,7 @@ fn refresh(repo: &Path) -> Result<()> {
 
 fn git(root: &Path, args: &[&str]) -> Result<()> {
     let mut output = tempfile::tempfile()?;
-    let mut child = Command::new("git")
+    let mut child = crate::process::background("git")
         .args(args)
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")

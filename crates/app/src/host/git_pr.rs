@@ -239,7 +239,7 @@ fn existing_merge_request(
 
 pub(super) fn summary(host: &super::LocalHost, params: &Value) -> Result<Value> {
     let cwd = Path::new(params["cwd"].as_str().context("missing cwd")?);
-    let status = super::git::fetch("git-commit-status", params)?;
+    let status = super::git::fetch("git-branch-info", params)?;
     if let Some(repository) = gitlab_repository(cwd, &status) {
         if params["creationProvider"] == true {
             let project = repository.trim_start_matches("https://gitlab.com/");

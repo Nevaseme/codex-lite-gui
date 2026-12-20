@@ -1,5 +1,5 @@
 use super::*;
-use std::{io::Read as _, process::Command};
+use std::io::Read as _;
 
 pub(super) fn scoped_path(params: &Value) -> Result<PathBuf> {
     let cwd = Path::new(params["cwd"].as_str().context("missing cwd")?);
@@ -8,7 +8,7 @@ pub(super) fn scoped_path(params: &Value) -> Result<PathBuf> {
         cwd.is_absolute() && path.is_absolute(),
         "cwd and path must be absolute"
     );
-    let root = Command::new("git")
+    let root = crate::process::background("git")
         .arg("-C")
         .arg(cwd)
         .args(["rev-parse", "--show-toplevel"])

@@ -1870,7 +1870,7 @@ fn checked_project_path(path: &str, cwd: Option<&str>) -> Result<PathBuf> {
         .map(PathBuf::from)
         .map_or_else(std::env::current_dir, Ok)?;
     ensure!(cwd.is_absolute(), "project directory must be absolute");
-    let output = Command::new("git")
+    let output = crate::process::background("git")
         .arg("-C")
         .arg(&cwd)
         .args(["rev-parse", "--show-toplevel"])

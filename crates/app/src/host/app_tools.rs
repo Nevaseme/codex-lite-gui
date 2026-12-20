@@ -279,7 +279,7 @@ impl Service {
     fn list_projects(&self) -> Result<Value> {
         let projects = self.storage.projects()?.into_iter().filter(|project| !project.missing && project.root.is_some()).map(|project| {
             let root = project.root.as_ref().unwrap();
-            let git = std::process::Command::new("git").args(["-C", root.as_ref(), "rev-parse", "--is-inside-work-tree"]).output()
+            let git = crate::process::background("git").args(["-C", root.as_ref(), "rev-parse", "--is-inside-work-tree"]).output()
                 .map(|output| output.status.success() && output.stdout == b"true\n")
                 .unwrap_or_else(|error| { eprintln!("codex-gpui: cannot read project Git metadata: {error}"); false });
             json!({"projectId": project.id.as_ref(), "label": project.label.as_ref(), "projectKind": "local", "hostId": "local", "hostDisplayName": null, "path": root.as_ref(), "isGitRepository": git})

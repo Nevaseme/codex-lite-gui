@@ -1,6 +1,6 @@
 # Exercises the Windows release in separated app and CLI profiles. No keyboard injection.
 [CmdletBinding()]
-param([string]$Bin,[ValidateSet('tray','backend','quit','original')][string]$Mode='backend',[int]$Cycles=1,[int]$IdleSeconds=5,[switch]$TraceMethods)
+param([string]$Bin,[ValidateSet('tray','backend','quit','original')][string]$Mode='backend',[int]$Cycles=1,[int]$IdleSeconds=5,[switch]$TraceMethods,[switch]$CheckTerminals)
 $ErrorActionPreference='Stop'
 $originalEnvironment=@{}
 foreach($name in 'APPDATA','CODEX_HOME','CODEX_BIN','CODEX_GPUI_CWD','CODEX_LITE_TRACE_METHODS'){
@@ -27,6 +27,30 @@ public static class WindowSmoke {
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int id);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,System.Text.StringBuilder buf,int size);
  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int state);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder buf,int size);
+ // The default terminal may be hosted by an existing process. Observe newly
+ // visible windows, not process counts. Never read or close terminal contents.
+ static System.Collections.Generic.HashSet<IntPtr> TerminalWindows() {
+   var result=new System.Collections.Generic.HashSet<IntPtr>();
+   var name=new System.Text.StringBuilder(128);
+   EnumWindows((h,_)=>{
+     if(IsWindowVisible(h) && GetClassName(h,name,name.Capacity)>0) {
+       var cls=name.ToString();
+       if(cls=="CASCADIA_HOSTING_WINDOW_CLASS" || cls=="ConsoleWindowClass") result.Add(h);
+     }
+     return true;
+   },IntPtr.Zero);
+   return result;
+ }
+ public static System.Threading.Tasks.Task<bool> WatchTerminals(System.Threading.CancellationToken stop) {
+   var initial=TerminalWindows();
+   return System.Threading.Tasks.Task.Run(()=>{
+     do {
+       if(!TerminalWindows().IsSubsetOf(initial)) return true;
+     } while(!stop.WaitHandle.WaitOne(20));
+     return false;
+   });
+ }
  public static IntPtr Find(int process) {
    IntPtr result=IntPtr.Zero;
    EnumWindows((h,_)=>{
@@ -63,7 +87,12 @@ function Get-SessionStatus {& $agent status 2>$null | ConvertFrom-Json}
 $first=$null
 $p=$null
 $session=$null
+$watch=$null
 try{
+    if($CheckTerminals){
+        $stop=[Threading.CancellationTokenSource]::new()
+        $watch=[WindowSmoke]::WatchTerminals($stop.Token)
+    }
     if($TraceMethods -and $Mode -ne 'original'){
         $env:CODEX_LITE_TRACE_METHODS='1'
         $session=Start-Process -FilePath $agent -ArgumentList '--serve' -WindowStyle Hidden -WorkingDirectory $root -PassThru -RedirectStandardError "$root\methods.log"
@@ -97,6 +126,11 @@ try{
             if($status.pid -ne $first -or $status.clients -ne 0){throw 'Session was lost or UI remained connected'}
         }elseif($Mode -eq 'quit' -and (Get-Process -Id $first -ErrorAction SilentlyContinue)){throw 'Session still running'}
     }
+    if($watch){
+        $stop.Cancel()
+        if($watch.GetAwaiter().GetResult()){throw 'Unexpected terminal opened during the GUI test.'}
+        Write-Host 'PASS no new terminal windows'
+    }
     Write-Host "PASS $Mode"
 }finally{
     try {
@@ -104,6 +138,11 @@ try{
         if(($Mode -ne 'original') -and (Test-Path $agent)){& $agent quit 2>$null | Out-Null}
         if($TraceMethods -and $session){$null=$session.WaitForExit(3000);Get-Content -LiteralPath "$root\methods.log" -Tail 25}
     }finally{
+        if($watch){
+            $stop.Cancel()
+            [void]$watch.GetAwaiter().GetResult()
+            $stop.Dispose()
+        }
         foreach($name in $originalEnvironment.Keys){
             # PowerShell binds a null string argument as an empty string.
             # An empty CODEX_GPUI_CWD is an invalid CreateProcess directory.

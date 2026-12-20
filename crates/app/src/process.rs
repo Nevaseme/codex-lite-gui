@@ -4,6 +4,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Background helpers inherit pipes, never a new Windows Terminal window.
+/// Interactive shells use the PTY, and explicit "Open in" actions use their launcher.
+pub(crate) fn background(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = std::process::Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new(program)
+}
+
 /// Waits for `child`; past `timeout` it kills and reaps the child and returns `None`.
 pub fn wait_timeout(
     child: &mut Child,

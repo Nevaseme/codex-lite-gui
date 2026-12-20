@@ -480,7 +480,7 @@ impl ThreadView {
                         ),
                 )
         } else {
-            div().child(text(title.clone(), 14., 21., 430., color))
+            div().child(text(title.clone(), 14., 21., 430., color).whitespace_normal())
         };
         summary = summary.child(label.flex_shrink_1().min_w(px(0.)));
         if usage {
@@ -536,7 +536,9 @@ impl ThreadView {
         }));
         notice = notice.child(summary);
         if open {
-            notice = notice.child(text(details, 14., 20., 400., cx.theme().text_secondary));
+            notice = notice.child(
+                text(details, 14., 20., 400., cx.theme().text_secondary).whitespace_normal(),
+            );
         }
         notice
     }
@@ -572,6 +574,13 @@ fn error_title(
     }
     if info.is_some_and(|info| info == "usageLimitExceeded") {
         usage.message().to_owned()
+    } else if error.message.trim_start().starts_with('{')
+        && let Ok(body) = serde_json::from_str::<serde_json::Value>(&error.message)
+        && let Some(message) = body["error"]["message"].as_str()
+        && !message.trim().is_empty()
+    {
+        // The full original response stays available via the details control.
+        message.trim().to_owned()
     } else {
         error.message.clone()
     }
@@ -627,6 +636,26 @@ mod tests {
             title("Source failure", Value::Null, false),
             "Source failure"
         );
+    }
+
+    #[test]
+    fn structured_error_shows_the_message_without_changing_the_source() {
+        for (raw, expected) in [
+            (r#"{"status":400,"error":{"message":"Model unavailable"}}"#, "Model unavailable"),
+            ("{broken", "{broken"),
+            (r#"{"error":null}"#, r#"{"error":null}"#),
+        ] {
+            let error = TurnError {
+                message: raw.into(),
+                codex_error_info: None,
+                additional_details: None,
+            };
+            assert_eq!(
+                error_title(&error, false, UsageLimitNotice::RetryLater),
+                expected
+            );
+            assert_eq!(error.message, raw);
+        }
     }
 
     #[test]

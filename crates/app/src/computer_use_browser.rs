@@ -196,7 +196,7 @@ pub fn open_url(family: BrowserFamily, url: &str) -> anyhow::Result<()> {
             c
         }
         Some(Platform::Windows) => {
-            let mut c = std::process::Command::new("cmd");
+            let mut c = crate::process::background("cmd");
             c.args(["/C", "start", "", family.windows_command()]);
             c
         }

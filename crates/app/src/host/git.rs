@@ -325,7 +325,7 @@ pub(super) fn select_worktree_environment(root: &Path, path: &str) -> Result<boo
 /// Git in `root` without pathspec options: `check-ignore` rejects `--literal-pathspecs`, and
 /// the original's `ls-files` calls use pathspec magic.
 fn plain_command(root: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = crate::process::background("git");
     command
         .args(["-c", "core.quotePath=false"])
         .current_dir(root)
@@ -880,7 +880,7 @@ pub(super) fn fetch(endpoint: &str, params: &Value) -> Result<Value> {
     let cwd = params["cwd"].as_str().context("missing Git cwd")?;
     ensure!(Path::new(cwd).is_absolute(), "Git cwd must be absolute");
     let cwd = Path::new(cwd);
-    let found = run(cwd, &["rev-parse", "--show-toplevel"])?;
+    let mut found = run(cwd, &["rev-parse", "--show-toplevel"])?;
     if !found.status.success() {
         let error = String::from_utf8_lossy(&found.stderr);
         if endpoint == "git-init-repo" {
@@ -891,6 +891,8 @@ pub(super) fn fetch(endpoint: &str, params: &Value) -> Result<Value> {
             );
             ensure!(cwd.is_dir(), "Git cwd must be a directory");
             checked(run(cwd, &["init"])?)?;
+            // Only initialization changes the answer to the root probe.
+            found = run(cwd, &["rev-parse", "--show-toplevel"])?;
         } else if endpoint == "git-changes" {
             ensure!(
                 error.contains("not a git repository"),
@@ -898,17 +900,22 @@ pub(super) fn fetch(endpoint: &str, params: &Value) -> Result<Value> {
                 error.trim()
             );
             return Ok(json!({"root": cwd, "unstaged": [], "staged": [], "not_repository": true}));
-        } else {
-            checked(found)?;
         }
     } else if endpoint == "git-init-repo" {
         bail!("folder is already in a Git repository");
     }
-    let root = checked(run(cwd, &["rev-parse", "--show-toplevel"])?)?;
+    let root = checked(found)?;
     let root = String::from_utf8(root).context("Git root must be UTF-8")?;
     let root = Path::new(root.strip_suffix('\n').unwrap_or(&root));
     if endpoint == "git-root" {
         return Ok(json!({"root": root}));
+    }
+    // A PR lookup only needs the branch and remote. The parallel commit
+    // status request already scans the working tree and reads untracked files.
+    if endpoint == "git-branch-info" {
+        let branch = current_branch(root)?;
+        let remote = remote(root, branch.as_deref())?;
+        return Ok(json!({"branch": branch, "remote": remote}));
     }
     if endpoint == "git-cat-file" {
         return contents::cat_file(root, params);
@@ -1087,17 +1094,65 @@ fn untracked_lines(root: &Path) -> Result<(usize, usize)> {
         &["ls-files", "--others", "--exclude-standard", "-z"],
     )?)?;
     let mut total = (0, 0);
+    if paths.is_empty() {
+        return Ok(total);
+    }
+    // One buffer per scan. Untracked model weights and build outputs can
+    // be larger than physical memory and usually contain NUL in the first block.
+    let mut buffer = vec![0; 64 * 1024];
     for path in paths.split(|byte| *byte == 0).filter(|p| !p.is_empty()) {
         total.0 += 1;
         let path = root.join(String::from_utf8_lossy(path).as_ref());
-        if let Ok(bytes) = std::fs::read(path)
-            && !bytes.contains(&0)
-        {
-            total.1 += bytes.iter().filter(|byte| **byte == b'\n').count()
-                + usize::from(bytes.last().is_some_and(|byte| *byte != b'\n'));
+        if let Ok(file) = std::fs::File::open(path) {
+            total.1 += text_lines(file, &mut buffer).unwrap_or_default();
         }
     }
     Ok(total)
+}
+
+fn text_lines(mut input: impl std::io::Read, buffer: &mut [u8]) -> std::io::Result<usize> {
+    let mut count = 0;
+    let mut partial = false;
+    loop {
+        let n = match input.read(buffer) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if n == 0 {
+            return Ok(count + usize::from(partial));
+        }
+        let chunk = &buffer[..n];
+        if chunk.contains(&0) {
+            return Ok(0);
+        }
+        count += chunk.iter().filter(|&&byte| byte == b'\n').count();
+        partial = chunk[n - 1] != b'\n';
+    }
+}
+
+#[cfg(test)]
+mod line_count_tests {
+    use super::text_lines;
+
+    #[test]
+    fn handles_eof_and_discards_partial_counts_for_binary_files() {
+        for (input, expected) in [
+            (b"".as_slice(), 0),
+            (b"a\n\nb\r\n", 3),
+            (b"a\n\nb\r\nc", 4),
+            (b"abcd\nlast", 2),
+            (b"one\ntwo\n\0", 0),
+        ] {
+            assert_eq!(text_lines(input, &mut [0; 4]).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn stops_reading_at_the_first_binary_block() {
+        let mut input = b"ab\0cdefg".as_slice();
+        assert_eq!(text_lines(&mut input, &mut [0; 4]).unwrap(), 0);
+        assert_eq!(input, b"defg");
+    }
 }
 
 fn status(root: &Path) -> Result<Value> {
@@ -2218,7 +2273,7 @@ fn run_script(
         .join("\n"),
     )?;
     let env = login_env(dir);
-    let status = Command::new("bash")
+    let status = crate::process::background("bash")
         .arg(&wrapper)
         .current_dir(dir)
         .env_clear()
@@ -2313,7 +2368,7 @@ fn login_env(dir: &Path) -> HashMap<String, String> {
 
 /// What `shell -ilc env` prints between the delimiters, `None` when it fails or times out.
 fn probe_shell(shell: &str, dir: &Path) -> Option<HashMap<String, String>> {
-    let mut probe = Command::new(shell);
+    let mut probe = crate::process::background(shell);
     probe.args(["-ilc", LOGIN_ENV]).current_dir(dir).envs([
         ("CODEX_SHELL", "1"),
         ("DISABLE_AUTO_UPDATE", "true"),
