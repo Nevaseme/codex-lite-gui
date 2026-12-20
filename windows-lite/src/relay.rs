@@ -284,8 +284,13 @@ impl Hub {
         self.peers.get(&id).is_some_and(|p| p.live && send(p, v))
     }
     fn safe_to_release(&self, limit: usize) -> bool {
+        // Only an identified, unrelated turn may continue during the check.
+        // Pending tools, approvals, in-flight RPCs and remote viewers still
+        // block every release. Shutdown retains the stricter busy() check.
         !self.ending
-            && !self.busy()
+            && !self.tools.busy()
+            && self.waiting.is_empty()
+            && self.active.keys().all(|id| crate::mobile::valid_thread_id(id))
             && self.mobile.is_none()
             && self.peers.len() <= limit
             && self.calls.is_empty()
@@ -293,6 +298,7 @@ impl Hub {
     pub fn manual_release(&mut self, peer: usize, v: &Value) -> Option<crate::idle::Check> {
         if self.safe_to_release(1)
             && let Some(id) = v["params"]["threadId"].as_str()
+            && !self.active.contains_key(id)
             && let Some(c) = self
                 .idle
                 .begin(id.to_owned(), Some((peer, v["id"].clone())))
@@ -306,7 +312,7 @@ impl Hub {
         if !self.safe_to_release(1) {
             return None;
         }
-        self.idle.due()
+        self.idle.due_unless(|id| self.active.contains_key(id))
     }
     pub fn finish_release(&mut self, c: crate::idle::Check, ok: bool) {
         let released = self.idle.finish(&c, ok);
@@ -404,7 +410,10 @@ impl Hub {
                 return false;
             };
             let ticket = v["params"]["ticket"].as_u64().unwrap_or_default();
-            if !self.safe_to_release(2) || !self.idle.current(tid, ticket) {
+            if !self.safe_to_release(2)
+                || self.active.contains_key(tid)
+                || !self.idle.current(tid, ticket)
+            {
                 return self.deliver(peer, &json!({"id":v["id"],"result":{"status":"skipped"}}));
             }
             v["method"] = json!("thread/unsubscribe");
@@ -483,6 +492,16 @@ impl Hub {
                 } else if self.finish_warmup(id) {
                     // Older servers may reject plugin/installed. Still list skills.
                 } else if let Some(call) = self.calls.remove(&id) {
+                    // A rejected turn/start has no turn/completed notification.
+                    // Restore only a previously idle local subscription. If
+                    // another send is in flight, its response owns the outcome.
+                    if v.get("error").is_some()
+                        && let Some(tid) = call.starting_thread.as_deref()
+                        && !self.active.contains_key(tid)
+                        && !self.calls.values().any(|other| other.starting_thread.as_deref() == Some(tid))
+                    {
+                        self.idle.rejected(tid);
+                    }
                     // Failed handoff (e.g. another writer) has no thread/closed event.
                     if v.get("error").is_some()
                         && let Some(tid) = call.opening_tools
@@ -650,6 +669,64 @@ mod tests {
         assert!(!h.tools.contains(tid));
         assert!(h.calls.is_empty());
     }
+    #[test]
+    fn long_turn_does_not_pin_another_idle_conversation() {
+        let a = "00000000-0000-0000-0000-000000000001";
+        let b = "00000000-0000-0000-0000-000000000002";
+        let (mut h, upstream) = server();
+        let _owner = client(&mut h, 1);
+        h.track_turn(true, a, Some("working"));
+        h.idle.expire_for_test(b);
+        let check = h.due_release().expect("unrelated turn pinned idle thread");
+        assert_eq!(check.thread, b);
+        assert!(!h.control("quit", &Value::Null)["ok"].as_bool().unwrap());
+        let _checker = client(&mut h, 2);
+        assert!(h.request(2, json!({"id":8,"method":"lite/checkedUnsubscribe",
+            "params":{"threadId":b,"ticket":check.ticket}})));
+        let req = upstream.try_recv().expect("only the idle thread should be released");
+        assert_eq!(req["method"], "thread/unsubscribe");
+        assert_eq!(req["params"], json!({"threadId":b}));
+        assert_eq!(h.active.get(a).map(String::as_str), Some("working"));
+        assert!(h.busy());
+    }
+
+    #[test]
+    fn no_release_if_work_resumes_during_the_idle_check() {
+        let a = "00000000-0000-0000-0000-000000000001";
+        let b = "00000000-0000-0000-0000-000000000002";
+        for event in ["start", "approval", "edit", "unidentified"] {
+            let (mut h, upstream) = server();
+            let _owner = client(&mut h, 1);
+            h.idle.expire_for_test(b);
+            let c = h.due_release().unwrap();
+            let _check = client(&mut h, 2);
+            h.track_turn(true, a, Some("working"));
+            match event {
+                "start" => h.track_turn(true, b, Some("new")),
+                "approval" => h.incoming(json!({"id":99,"method":"item/tool/requestUserInput",
+                    "params":{"threadId":a}})),
+                "edit" => h.idle.editing(b),
+                _ => h.track_turn(true, "", Some("unknown")),
+            }
+            assert!(h.request(2, json!({"id":8,"method":"lite/checkedUnsubscribe",
+                "params":{"threadId":b,"ticket":c.ticket}})));
+            assert!(upstream.try_recv().is_err(), "{event}");
+        }
+    }
+
+    #[test]
+    fn failed_submission_allows_reclaimed_prewarm_after_an_idle_period() {
+        let b = "00000000-0000-0000-0000-000000000002";
+        let (mut h, upstream) = server();
+        let _owner = client(&mut h, 1);
+        h.idle.editing(b);
+        h.request(1, json!({"id":1,"method":"turn/start","params":{"threadId":b}}));
+        let req = upstream.recv().unwrap();
+        h.line(json!({"id":req["id"],"error":{"code":-32600,"message":"rejected"}}).to_string());
+        assert!(h.idle.scheduled_for_test(b));
+        assert!(!h.busy());
+    }
+
     #[test]
     fn idle_release_skips_multiple_clients_and_pending_work() {
         let (mut h, upstream) = server();

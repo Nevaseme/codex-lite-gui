@@ -8,10 +8,12 @@ param([Parameter(Mandatory)][string]$Build,
       [switch]$DraftOnly,
       [switch]$CheckLaunchers,
       [switch]$CheckDormantPlugins,
+      [switch]$ConcurrentIdle,
       [switch]$WithoutCompatibilityTools,
       [ValidateRange(8,180)][int]$IdleSeconds=20,
       [ValidateRange(10,600)][int]$ObserveSeconds=90)
 $ErrorActionPreference='Stop'
+if($ConcurrentIdle -and ($Cycles -ne 1 -or $DraftOnly -or $IdleSeconds -gt 20)){throw 'Use one short idle cycle for concurrency'}
 $agent=(Get-Item -LiteralPath "$Build/codex-session.exe").FullName
 if(Get-Process -Name codex-session,codex-gpui,codex-lite-gui -ErrorAction SilentlyContinue){throw 'Lite already open'}
 $tools=Get-Content -LiteralPath $Catalog -Raw|ConvertFrom-Json -AsHashtable -Depth 40
@@ -27,6 +29,8 @@ $dest=New-Item -Type Directory -Path (Join-Path "$PSScriptRoot/../../target/meas
 $env:APPDATA="$root/app"
 [void](New-Item -Type Directory -Path $env:APPDATA)
 $seq=0
+$worker=$null
+$workerStarted=$false
 $pluginStarts=@()
 $socket=$null
 function Get-OwnerState {& $agent status 2>$null|ConvertFrom-Json -AsHashtable}
@@ -41,7 +45,10 @@ function Invoke-MeasureRpc([string]$method,$values) {
         if(!$line){throw 'Connection closed'}
         $packet=$line|ConvertFrom-Json -AsHashtable -Depth 100
         if($packet.method -and $null -ne $packet.id){throw 'Unexpected request'}
-        if($packet.method -eq 'turn/started'){throw 'Unexpected work'}
+        if($packet.method -eq 'turn/started'){
+            if(!$worker -or $workerStarted -or $packet.params.threadId -ne $worker){throw 'Unexpected work'}
+            $script:workerStarted=$true
+        }
         if($CheckDormantPlugins -and $packet.method -like '*startupStatus*' -and
             $packet.params.status -eq 'starting' -and $packet.params.name -in 'firebase','xcodebuildmcp'){
             $script:pluginStarts+=$packet.params.name
@@ -141,6 +148,17 @@ try {
     if($meta.id -ne $id -or $meta.status.type -ne 'notLoaded' -or $meta.ephemeral -or $meta.threadSource){throw 'Not a passive test thread'}
     $turns=Invoke-MeasureRpc 'thread/turns/list' @{threadId=$id;limit=3}
     if($turns.data.Count -ne 2 -or $turns.nextCursor -or ($turns.data.status|Sort-Object) -join ',' -ne 'completed,failed'){throw 'Unexpected test fixture'}
+    if($ConcurrentIdle){
+        # Only an acknowledgement is needed. No model turn, workspace commands
+        # or user files. This test deliberately overlaps a fixed, bounded sleep.
+        $temp=(Invoke-MeasureRpc 'thread/start' @{ephemeral=$true;cwd=$root.FullName}).thread
+        if(!$temp.ephemeral -or !$temp.id -or $temp.id -eq $id){throw 'Expected a separate temporary thread'}
+        $worker=$temp.id
+        $null=Invoke-MeasureRpc 'thread/shellCommand' @{threadId=$worker;command='Start-Sleep -Seconds 115';timeoutMs=125000}
+        Start-Sleep -Seconds 3
+        $null=Invoke-MeasureRpc 'thread/loaded/list' @{}
+        if(!$workerStarted -or (Get-OwnerState).running -ne 1){throw 'No independent active turn'}
+    }
     for($cycle=1;$cycle -le $Cycles;$cycle++){
         $released=$false
         $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -175,6 +193,7 @@ try {
             $loaded=Invoke-MeasureRpc 'thread/loaded/list' @{}
             if($loaded.nextCursor -or $null -eq $loaded.data){throw 'Incomplete loaded list'}
             $present=($loaded.data -contains $id)
+            if($ConcurrentIdle -and ($worker -notin $loaded.data -or (Get-OwnerState).running -ne 1)){throw 'Independent operation ended before observation'}
             $at=[math]::Round($timer.Elapsed.TotalSeconds,2)
             Write-Host "Resume $ms ms. Released $released. Still loaded $present at $at"
             [pscustomobject]@{Cycle=$cycle;ResumeMs=$ms;Released=$released;Loaded=$present;AtSec=$at;IdleSeconds=$IdleSeconds}|Export-Csv "$dest/timing.csv" -NoTypeInformation -Append
@@ -184,12 +203,21 @@ try {
         }while($true)
         Start-Sleep -Seconds 6
         Save-Tree 'settled'
+        if($ConcurrentIdle){
+            $s=Get-OwnerState
+            Write-Host 'Running at final sample' $s.running 'pending' $s.pending
+            if($s.running -ne 1 -or $s.pending){throw 'Concurrent task was interrupted'}
+        }
         if(!$released -or $present){throw 'No unload. Do not resume a second time.'}
     }
 }finally{
     if($socket){$socket.Dispose()}
     Start-Sleep -Milliseconds 500
     if(!$owned.HasExited){
+        if($worker){
+            $deadline=[DateTime]::UtcNow.AddSeconds(136)
+            while([DateTime]::UtcNow -lt $deadline -and (Get-OwnerState).running){Start-Sleep -Seconds 3}
+        }
         $s=Get-OwnerState
         if($s.pid -ne $owned.Id -or $s.busy -or $s.clients -or $s.mobile){throw 'Session in use'}
         & $agent quit|Out-Null

@@ -17,7 +17,8 @@ pub struct Check {
 
 pub struct Idle {
     delay: Duration,
-    user_turns: HashSet<String>,
+    // A true value means the pending start displaced a local release timer.
+    user_turns: HashMap<String, bool>,
     realtime: HashSet<String>,
     schedule: HashMap<String, Instant>,
     pending: Option<Check>,
@@ -32,7 +33,7 @@ impl Default for Idle {
             .unwrap_or(120);
         Self {
             delay: Duration::from_secs(seconds.min(86400)),
-            user_turns: HashSet::new(),
+            user_turns: HashMap::new(),
             realtime: HashSet::new(),
             schedule: HashMap::new(),
             pending: None,
@@ -46,7 +47,7 @@ impl Idle {
     /// Activity never carries the draft. It renews just the local idle deadline.
     pub fn editing(&mut self, id: &str) {
         if self.delay.is_zero() || !crate::mobile::valid_thread_id(id)
-            || self.user_turns.contains(id) || self.realtime.contains(id) {
+            || self.user_turns.contains_key(id) || self.realtime.contains(id) {
             return;
         }
         self.invalidate(id);
@@ -59,7 +60,9 @@ impl Idle {
         }
         match method {
             "turn/start" => {
-                self.user_turns.insert(id.into());
+                let scheduled = self.schedule.contains_key(id)
+                    || self.pending.as_ref().is_some_and(|c| c.thread == id && c.ticket != 0);
+                self.user_turns.entry(id.into()).or_insert(scheduled);
             }
             "thread/realtime/start" => {
                 self.realtime.insert(id.into());
@@ -101,8 +104,13 @@ impl Idle {
         self.realtime.remove(id);
         self.started(id);
     }
+    pub fn rejected(&mut self, id: &str) {
+        if self.user_turns.remove(id) == Some(true) {
+            self.editing(id);
+        }
+    }
     pub fn completed(&mut self, id: &str) {
-        if self.user_turns.remove(id) && !self.delay.is_zero() && !self.realtime.contains(id) {
+        if self.user_turns.remove(id).is_some() && !self.delay.is_zero() && !self.realtime.contains(id) {
             self.schedule_at(id, Instant::now() + self.delay);
         }
     }
@@ -110,7 +118,19 @@ impl Idle {
         self.schedule.insert(id.into(), due);
         self.earliest = Some(self.earliest.map_or(due, |t| t.min(due)));
     }
+    #[cfg(test)]
+    pub(crate) fn expire_for_test(&mut self, id: &str) {
+        self.schedule_at(id, Instant::now());
+    }
+    #[cfg(test)]
+    pub(crate) fn scheduled_for_test(&self, id: &str) -> bool {
+        self.schedule.contains_key(id)
+    }
+    #[cfg(test)]
     pub fn due(&mut self) -> Option<Check> {
+        self.due_unless(|_| false)
+    }
+    pub fn due_unless(&mut self, active: impl Fn(&str) -> bool) -> Option<Check> {
         if self.pending.is_some() || self.schedule.is_empty() {
             return None;
         }
@@ -120,7 +140,9 @@ impl Idle {
         if self.earliest.is_some_and(|t| now < t) {
             return None;
         }
-        let (id, due) = self.schedule.iter().min_by_key(|(_, due)| **due)?;
+        let (id, due) = self.schedule.iter()
+            .filter(|(id, _)| !active(id))
+            .min_by_key(|(_, due)| **due)?;
         if now < *due {
             self.earliest = Some(*due);
             return None;
@@ -270,6 +292,33 @@ mod tests {
         assert!(s.finish(&c, true));
         assert!(s.schedule.is_empty());
     }
+    #[test]
+    fn active_target_does_not_starve_other_due_timers() {
+        let mut s = Idle::default();
+        let other = "00000000-0000-0000-0000-000000000001";
+        s.expire_for_test(ID);
+        s.expire_for_test(other);
+        let check = s.due_unless(|id| id == ID).unwrap();
+        assert_eq!(check.thread, other);
+        assert!(s.finish(&check, true));
+        assert!(s.due_unless(|_| true).is_none());
+        assert_eq!(s.due().unwrap().thread, ID);
+    }
+
+    #[test]
+    fn rejected_start_without_a_local_timer_never_unsubscribes_a_foreign_thread() {
+        let mut s = Idle::default();
+        s.observe("turn/start", ID);
+        s.rejected(ID);
+        assert!(s.schedule.is_empty());
+        assert!(!s.user_turns.contains_key(ID));
+        s.editing(ID);
+        s.observe("turn/start", ID);
+        s.closed(ID);
+        s.rejected(ID);
+        assert!(s.schedule.is_empty());
+    }
+
     #[test]
     fn cancelled_deadline_cannot_hide_an_earlier_new_chat() {
         let mut s = Idle::default();
