@@ -53,7 +53,13 @@ for ($i=1;$i -le $Launches;$i++) {
         if ($hwnd -eq 0){throw 'No window'}
         [void][WindowSmoke]::ShowWindowAsync($hwnd,4)
         $window=$clock.ElapsedMilliseconds-$broker
-        Write-Host "Launch $i, broker $broker ms, GUI handle $window ms, $dest"
+        $marker="$profileDir\qa-history-frame-2-success-$SuccessfulTurns"
+        while(!(Test-Path -LiteralPath $marker)){
+            if($ui.HasExited -or $clock.Elapsed.TotalSeconds -gt 60){throw 'No usable history frame'}
+            Start-Sleep -Milliseconds 30
+        }
+        $history=$clock.ElapsedMilliseconds
+        Write-Host "Launch $i, broker $broker ms, GUI handle $window ms, history $history ms, $dest"
         Start-Sleep -Seconds 15
         $status=Get-TestStatus
         if ($status.pid -ne $service.Id -or $status.clients -ne 1 -or $status.busy -or ![WindowSmoke]::IsWindowVisible($hwnd)){throw 'Not idle or not visible'}
@@ -66,7 +72,7 @@ for ($i=1;$i -le $Launches;$i++) {
         & "$PSScriptRoot\..\Measure.ps1" -LiteBinDirectory $binDirectory -Label "history$i" -Seconds 60 -Rounds 1 -Interval 5 -OutputDirectory $dest.FullName | Where-Object Run -Match 'Lite' | Format-Table
         $watch.Cancel()
         $newTerminal=$windows.GetAwaiter().GetResult()
-        [pscustomobject]@{Launch=$i;BrokerReadyMs=$broker;GuiHandleMs=$window;SuccessfulTurns=$SuccessfulTurns;NewTerminal=$newTerminal} |
+        [pscustomobject]@{Launch=$i;BrokerReadyMs=$broker;GuiHandleMs=$window;HistoryFrameMs=$history;SuccessfulTurns=$SuccessfulTurns;NewTerminal=$newTerminal} |
             Export-Csv -Append -NoTypeInformation -LiteralPath "$dest\starts.csv"
         if ($newTerminal){throw 'A new terminal was seen'}
     } finally {

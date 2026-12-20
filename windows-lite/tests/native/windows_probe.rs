@@ -9,6 +9,13 @@ fn index(s: &Scene, label: &str) -> usize {
         .unwrap_or_else(|| panic!("{label} missing {view}"));
     row[1..].split_whitespace().next().unwrap().parse().unwrap()
 }
+fn edit_index(scene: &Scene, label: &str) -> usize {
+    let report = scene.report(None);
+    let mut rows = report.lines().filter(|line| line.contains(" edit ") && line.ends_with(&format!(" {label}")));
+    let row = rows.next().unwrap_or_else(|| panic!("edit {label} missing {report}"));
+    assert!(rows.next().is_none(), "ambiguous field");
+    row[1..].split_whitespace().next().unwrap().parse().unwrap()
+}
 struct Caption(std::sync::atomic::AtomicUsize);
 impl observation::LocalAnnotator for Caption {
     fn describe(&self, nodes: &[&observation::Node]) -> anyhow::Result<Vec<(usize, String)>> {
@@ -96,18 +103,7 @@ fn main() {
     assert!(selected.report(None).contains("radio selected"));
     println!("PASS radio selected");
     {
-        let line = selected
-            .report(None)
-            .lines()
-            .find(|l| l.contains(" edit "))
-            .unwrap()
-            .to_string();
-        let edit = line[1..]
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
+        let edit = edit_index(&selected, "Query");
         assert!(act(&selected, edit, &Operation::ActAndCheck, None).is_err());
         assert!(
             act(&selected, edit, &Operation::Fill("LiteFill".into()), None)
@@ -140,6 +136,26 @@ fn main() {
     .unwrap();
     assert!(up.unwrap().report(Some(&start)).ends_with("unchanged"));
     println!("PASS scoped page down/up, wrong refs, top edge, stale scroll rejection");
+    let snapshot = inspect(&row).unwrap();
+    act(&snapshot,edit_index(&snapshot,"FileName"),&Operation::Fill("報告 01".into()),None).unwrap();
+    pause();
+    for (name,expected) in [("SaveAs","Saved"),("NewDocument","Empty"),("Reopen","Verified")] {
+        let scene=inspect(&row).unwrap();
+        act(&scene,index(&scene,name),&Operation::Act,None).unwrap();
+        let mut matched=false;
+        for _ in 0..15 {
+            pause();
+            let after=inspect(&row).unwrap().report(None);
+            if after.contains(expected) {
+                if expected=="Empty" {assert!(!after.contains("checkbox checked") && !after.contains("radio selected"));}
+                if expected=="Verified" {assert!(after.contains("checkbox checked") && after.contains("radio selected"));}
+                matched=true;
+                break;
+            }
+        }
+        assert!(matched,"could not confirm {name} → {expected}");
+    }
+    println!("PASS named save, clear and reopen with original values");
     let mut cache = observation::Cache::default();
     let token = selected.token();
     cache.save("one".into(), selected);

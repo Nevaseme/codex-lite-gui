@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][guid]$ThreadId,
       [Parameter(Mandatory)][string]$Builds,
       [ValidateRange(1,10)][int]$Rounds=1,
       [ValidateRange(10,120)][int]$Seconds=60,
+      [switch]$RequireHistoryFrame,
       [switch]$HomeView,
       [switch]$SmallWindow,
       [switch]$NoHeapOptimization)
@@ -98,9 +99,15 @@ for($i=1;$i -le $Rounds;$i++){
                 if($log -match 'turn/start|thread/resume' -or $clock.Elapsed.TotalSeconds -gt 50){throw 'Not a cold view'}
             }until(($HomeView -and $log -match 'collaborationMode/list') -or
                 (!$HomeView -and $log -match 'thread/turns/list' -and $log -match 'thread/goal/get'))
+            if ($RequireHistoryFrame) {
+                while(!(Test-Path -LiteralPath "$d\qa-history-frame-2-success-1")){
+                    if($ui.HasExited -or $clock.Elapsed.TotalSeconds -gt 60){throw 'History frame missing'}
+                    Start-Sleep -Milliseconds 30
+                }
+            }
             $ready=$clock.ElapsedMilliseconds
             $clock.Restart()
-            Write-Host "$name cycle $i history request marker $ready ms"
+            Write-Host "$name cycle $i ready marker $ready ms (frame required $RequireHistoryFrame)"
             Start-Sleep -Seconds 15
             do {
                 $m=Get-Snapshot

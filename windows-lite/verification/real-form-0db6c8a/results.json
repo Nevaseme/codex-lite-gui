@@ -1,0 +1,161 @@
+[
+  {
+    "pair": 1,
+    "app": "official",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "tier": "default",
+    "permission": "workspace-write/on-request/auto_review",
+    "attempts": 0,
+    "receipt_match": false,
+    "iab_unavailable": true,
+    "duration_ms": 12780,
+    "first_token_ms": 3517,
+    "tokens": 79116,
+    "cached": 64597,
+    "first_cached": 13568,
+    "responses": 3,
+    "actions": [],
+    "calls": [
+      "js",
+      "js"
+    ],
+    "request_to_complete_ms": 18854
+  },
+  {
+    "pair": 1,
+    "app": "lite",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "tier": "default",
+    "permission": "workspace-write/on-request/auto_review",
+    "attempts": 1,
+    "receipt_match": true,
+    "iab_unavailable": false,
+    "duration_ms": 36308,
+    "first_token_ms": 5633,
+    "tokens": 139358,
+    "cached": 115334,
+    "first_cached": 0,
+    "responses": 6,
+    "actions": [
+      "open",
+      "fill_submit",
+      "read_page"
+    ],
+    "calls": [
+      "js",
+      "js",
+      "exec",
+      "exec",
+      "exec"
+    ],
+    "request_to_complete_ms": 36502,
+    "request_to_event_ms": 36527
+  },
+  {
+    "pair": 2,
+    "app": "official",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "tier": "default",
+    "permission": "workspace-write/on-request/auto_review",
+    "attempts": 0,
+    "receipt_match": false,
+    "iab_unavailable": true,
+    "duration_ms": 11586,
+    "first_token_ms": 3258,
+    "tokens": 79062,
+    "cached": 64579,
+    "first_cached": 13568,
+    "responses": 3,
+    "actions": [],
+    "calls": [
+      "js",
+      "js"
+    ],
+    "request_to_complete_ms": 19072
+  },
+  {
+    "pair": 2,
+    "app": "lite",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "tier": "default",
+    "permission": "workspace-write/on-request/auto_review",
+    "attempts": 1,
+    "receipt_match": true,
+    "iab_unavailable": false,
+    "duration_ms": 22035,
+    "first_token_ms": 5943,
+    "tokens": 91870,
+    "cached": 68541,
+    "first_cached": 0,
+    "responses": 4,
+    "actions": [
+      "open",
+      "fill_submit",
+      "read_page"
+    ],
+    "calls": [
+      "exec",
+      "exec",
+      "exec"
+    ],
+    "request_to_complete_ms": 23375,
+    "request_to_event_ms": 23398
+  },
+  {
+    "pair": 3,
+    "app": "official",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "tier": "default",
+    "permission": "workspace-write/on-request/auto_review",
+    "attempts": 0,
+    "receipt_match": false,
+    "iab_unavailable": true,
+    "duration_ms": 11848,
+    "first_token_ms": 4339,
+    "tokens": 79352,
+    "cached": 64630,
+    "first_cached": 13568,
+    "responses": 3,
+    "actions": [],
+    "calls": [
+      "js",
+      "js"
+    ],
+    "request_to_complete_ms": 17027
+  },
+  {
+    "pair": 3,
+    "app": "lite",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "tier": "default",
+    "permission": "workspace-write/on-request/auto_review",
+    "attempts": 1,
+    "receipt_match": true,
+    "iab_unavailable": false,
+    "duration_ms": 39367,
+    "first_token_ms": 6534,
+    "tokens": 115522,
+    "cached": 91892,
+    "first_cached": 0,
+    "responses": 5,
+    "actions": [
+      "open",
+      "fill_submit",
+      "read_page"
+    ],
+    "calls": [
+      "js",
+      "exec",
+      "exec",
+      "exec"
+    ],
+    "request_to_complete_ms": 40226,
+    "request_to_event_ms": 40254
+  }
+]
