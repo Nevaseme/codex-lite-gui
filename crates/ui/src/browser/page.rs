@@ -23,19 +23,21 @@ pub(super) enum PageChange {
     /// The committed URL, title or history position changed.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS page reports it
     Changed,
+    #[cfg(windows)]
+    DownloadRequested(u64, Url, String),
     /// A document finished loading.
     Finished,
     /// The main-frame load failed.
     Failed(LoadError),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     Downloaded(crate::screens::settings::browser_settings::Download),
     #[cfg(target_os = "macos")]
     ScriptMessage(String),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     Annotation(super::annotation::Pick),
     #[cfg(target_os = "macos")]
     SiteAnnotation(super::SiteAnnotationRequest),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     DocumentStarted,
     /// The page asked for a new window (`target=_blank`, `window.open`); the owner opens
     /// the address in a new browser tab.
@@ -125,7 +127,7 @@ impl Page {
     }
 
     pub fn evaluate(&self, script: &str) -> anyhow::Result<()> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Self::Native(page) = self {
             return page.evaluate(script);
         }
@@ -137,7 +139,7 @@ impl Page {
         &self,
         script: &str,
     ) -> anyhow::Result<async_channel::Receiver<anyhow::Result<String>>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Self::Native(page) = self {
             return page.evaluate_in_client_world(script);
         }
@@ -146,7 +148,7 @@ impl Page {
     }
 
     pub fn matches_document(&self, url: &Url) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Self::Native(page) = self {
             return page.matches_document(url);
         }
@@ -164,7 +166,7 @@ impl Page {
     }
 
     pub fn annotation_mode(&self, generation: u32, mode: u8) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Self::Native(page) = self {
             page.annotation_mode(generation, mode);
         }
@@ -182,12 +184,19 @@ impl Page {
         &self,
         region: Bounds<Pixels>,
     ) -> anyhow::Result<async_channel::Receiver<anyhow::Result<Vec<u8>>>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Self::Native(page) = self {
             return page.snapshot(region);
         }
         let _ = region;
         anyhow::bail!("There is no native browser page")
+    }
+
+    #[cfg(windows)]
+    pub fn download_answer(&self, key: u64, allow: bool) {
+        if let Self::Native(page) = self {
+            page.download_answer(key, allow);
+        }
     }
 
     pub fn state(&self) -> PageState {

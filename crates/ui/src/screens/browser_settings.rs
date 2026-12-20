@@ -17,7 +17,7 @@ pub(super) const FULL_CDP: &str = "browser_use.default_origin_policy.full_cdp_ac
 /// The original's `Allow`/`Block` choices for a default site permission.
 const POLICY_OPTIONS: &[(&str, &str)] = &[("allow", "Allow"), ("deny", "Block")];
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 const ANNOTATION_SCREENSHOTS: &[(&str, &str)] = &[
     ("always", "Always include"),
     ("necessary", "Only on drag selection"),
@@ -452,32 +452,10 @@ impl SettingsPane {
             this.browser_subpage = Some(page.into());
             cx.notify();
         }));
-        // Windows tabs do not expose the macOS download/automation controls.
-        if cfg!(windows) {
-            return vec![(
-                "General",
-                vec![
-                    row(
-                        "Browsing history",
-                        Some("View and manage pages visited in the built-in browser"),
-                        manage.into_any_element(),
-                    ),
-                    row(
-                        "WebView2",
-                        Some(if crate::ja::enabled() {
-                            "チャットで Ctrl+T を押すと開きます。ダウンロードとエージェントによるページ操作は無効です"
-                        } else {
-                            "Press Ctrl+T in a chat. Downloads and agent control are disabled."
-                        }),
-                        div().into_any_element(),
-                    ),
-                ],
-            )];
-        }
         let permissions = vec![
             row(
-                "Browse",
-                Some("Default for websites without custom permissions"),
+                crate::ja::tr("Browse"),
+                Some(crate::ja::tr("Default for websites without custom permissions")),
                 self.select_menu(
                     "browser_use.default_origin_policy.access",
                     POLICY_OPTIONS,
@@ -487,7 +465,7 @@ impl SettingsPane {
                 ),
             ),
             row(
-                "Download",
+                crate::ja::tr("Download"),
                 None,
                 self.select_menu(
                     "browser_use.default_origin_policy.downloads",
@@ -497,6 +475,7 @@ impl SettingsPane {
                     cx,
                 ),
             ),
+            #[cfg(not(windows))]
             row(
                 "Upload",
                 None,
@@ -508,11 +487,13 @@ impl SettingsPane {
                     cx,
                 ),
             ),
+            #[cfg(not(windows))]
             row(
                 "History",
                 Some("Access history without asking"),
                 self.toggle("browser_use.allow_history_access", false, t, window, cx),
             ),
+            #[cfg(not(windows))]
             row(
                 "Enable full CDP access",
                 Some(
@@ -536,8 +517,8 @@ impl SettingsPane {
         }
         let sites = if sites.is_empty() {
             vec![row(
-                "No custom site permissions",
-                Some("Only sites with custom permissions appear here"),
+                crate::ja::tr("No custom site permissions"),
+                Some(crate::ja::tr("Only sites with custom permissions appear here")),
                 div().into_any_element(),
             )]
         } else {
@@ -554,7 +535,7 @@ impl SettingsPane {
                         let site = origin.clone();
                         action(
                             format!("revoke-browser-grant-{origin}"),
-                            "Revoke",
+                            crate::ja::tr("Revoke"),
                             Kind::Danger,
                             false,
                             t,
@@ -603,9 +584,9 @@ impl SettingsPane {
                 Some("View and manage pages visited in the built-in browser"),
                 manage.into_any_element(),
             ),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             row(
-                "Annotation screenshots",
+                crate::ja::tr("Annotation screenshots"),
                 Some(
                     "Screenshots help ChatGPT better understand and address comments, but increase plan usage",
                 ),
@@ -621,15 +602,15 @@ impl SettingsPane {
                     .into_any_element(),
             ),
             row(
-                "Download history",
-                Some("View and manage files downloaded from the built-in browser"),
+                crate::ja::tr("Download history"),
+                Some(crate::ja::tr("View and manage files downloaded from the built-in browser")),
                 download_manage.into_any_element(),
             ),
         ];
         vec![
             ("General", general),
-            ("Permissions", permissions),
-            ("Site permissions", sites),
+            (crate::ja::tr("Permissions"), permissions),
+            (crate::ja::tr("Site permissions"), sites),
         ]
     }
 }

@@ -129,13 +129,20 @@ pub(super) fn sync(cx: &mut Context<Root>) {
     });
 }
 
+const REMOTE_ERROR: &str = "リモート操作を開始できませんでした。公式Codexが同じPCに接続中の場合は、PCの公式版の「設定」→「接続」からリモート操作だけをオフにしてください。Liteは自動で再試行します。接続が続かない場合はネットワークとログイン状態を確認してください。";
+
 pub(super) fn on_event(event: &Event, cx: &mut Context<Root>) {
     if let Event::Notification { method, params } = event
         && method == "remoteControl/status/changed"
     {
         match serde_json::from_value::<RemoteStatus>(params.clone()) {
             Ok(status) => {
-                cx.update_global::<ConnectionsState, _>(|state, _| state.status = Some(status));
+                cx.update_global::<ConnectionsState, _>(|state, _| {
+                    if status.status==Status::Connected && state.error.as_deref()==Some(REMOTE_ERROR){
+                        state.error=None;
+                    }
+                    state.status = Some(status);
+                });
                 if let Some(runtime) = cx
                     .try_global::<Registry>()
                     .map(|registry| registry.0.clone())
@@ -597,7 +604,7 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
                             }
                             ensure!(
                                 !*enabled || status.status == Status::Connected,
-                                "Could not enable remote control"
+                                "{REMOTE_ERROR}"
                             );
                             Ok(status)
                         },

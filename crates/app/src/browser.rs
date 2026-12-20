@@ -11,7 +11,7 @@ const NAMESPACE: &str = "in_app_browser";
 
 pub(super) fn tools() -> Vec<Value> {
     let mut tools = vec![crate::terminal::read_thread_terminal_tool()];
-    if !cfg!(target_os = "macos") {
+    if !cfg!(any(windows, target_os = "macos")) {
         return tools;
     }
     for (name, description, fields) in [
@@ -165,16 +165,20 @@ fn origin_matches(pattern: &str, url: &Url) -> Option<bool> {
 }
 
 fn policy_allows(config: &Value, url: &Url) -> bool {
+    permits(config, url, "access")
+}
+
+fn permits(config: &Value, url: &Url, capability: &str) -> bool {
     let browser = &config["browser_use"];
     let mut site_allowed = false;
     for (pattern, policy) in browser["origins"].as_object().into_iter().flatten() {
         let matches = origin_matches(pattern, url);
-        if policy["access"] == "deny" && matches != Some(false) {
+        if policy[capability] == "deny" && matches != Some(false) {
             return false;
         }
-        site_allowed |= policy["access"] == "allow" && matches == Some(true);
+        site_allowed |= policy[capability] == "allow" && matches == Some(true);
     }
-    site_allowed || browser["default_origin_policy"]["access"] != "deny"
+    site_allowed || browser["default_origin_policy"][capability] != "deny"
 }
 
 fn reply(result: Result<Value>) -> Value {
@@ -189,6 +193,91 @@ fn text(text: String) -> Value {
 }
 
 impl Root {
+    #[cfg(windows)]
+    pub(super) fn confirm_browser_download(
+        &self,
+        tab: Entity<BrowserTab>,
+        key: u64,
+        source: Url,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let bridge = self.bridge.clone();
+        cx.spawn(async move |root, cx| {
+            let timeout = cx
+                .background_executor()
+                .timer(std::time::Duration::from_secs(90));
+            let decide = async {
+                let cfg = bridge.config_read().await?.config;
+                let requirements = bridge.config_requirements().await?;
+                let req = &requirements["requirements"];
+                ensure!(
+                    req["network"].is_null()
+                        && req["browserUse"].is_null()
+                        && req["allowBrowserAndComputerUse"] != false,
+                    "組織のブラウザー設定を確認してください"
+                );
+                let (prompt, page) = root.update(cx, |root, cx| -> Result<_> {
+                    ensure!(
+                        root.active_browser_tab().as_ref() == Some(&tab),
+                        "タブが変わりました"
+                    );
+                    let page = tab
+                        .read(cx)
+                        .browser_tool_url()
+                        .context("表示中のサイトがありません")?
+                        .clone();
+                    for url in [&page, &source] {
+                        ensure!(
+                            policy_allows(&cfg, url) && permits(&cfg, url, "downloads"),
+                            "設定でダウンロードが禁止されています"
+                        );
+                    }
+                    let detail = format!(
+                        "{} から「{}」をダウンロードします。保存後に自動で開くことはありません。",
+                        site(&source)?,
+                        name
+                    );
+                    Ok((
+                        root.context_window.update(cx, |_, window, cx| {
+                            window.prompt(
+                                PromptLevel::Warning,
+                                "このファイルを保存しますか？",
+                                Some(&detail),
+                                &["キャンセル", "保存"],
+                                cx,
+                            )
+                        })?,
+                        page,
+                    ))
+                })??;
+                if prompt.await.ok() != Some(1) {
+                    return Ok::<_, anyhow::Error>(false);
+                }
+                Ok(root.update(cx, |root, cx| {
+                    root.active_browser_tab().as_ref() == Some(&tab)
+                        && tab.read(cx).browser_tool_url() == Some(&page)
+                })?)
+            };
+            let verdict = futures_lite::future::race(decide, async {
+                timeout.await;
+                Ok(false)
+            })
+            .await;
+            let _ = root.update(cx, |root, cx| {
+                tab.read(cx)
+                    .download_answer(key, matches!(verdict, Ok(true)));
+                if let Err(err) = verdict {
+                    root.toast(
+                        ui::toast::Toast::danger(format!("ダウンロードを中止しました。{err}")),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn browser_tool_call(
         &mut self,
         id: &Value,
@@ -199,7 +288,10 @@ impl Root {
             return false;
         }
         let start = (|| -> Result<_> {
-            ensure!(cfg!(target_os = "macos"), "No native browser is available.");
+            ensure!(
+                cfg!(any(windows, target_os = "macos")),
+                "No native browser is available."
+            );
             ensure!(
                 self.browser_tool_pending.is_none(),
                 "A browser tool is already running."
@@ -258,9 +350,22 @@ impl Root {
                     }) {
                         return Ok(None);
                     }
-                    let detail = format!("{} on {origin}. Always allow lets Codex read and interact with this site without asking again.", action.label());
+                    let detail = if ui::ja::enabled() {
+                        let operation = match &action {
+                            Action::Click(_) => "ボタンやリンクをクリック",
+                            Action::Type{..} => "テキストを入力",
+                            Action::ReadPage => "表示中のテキストを読み取り",
+                            Action::Navigate(_) => "同じサイト内で移動",
+                            Action::Screenshot => "表示中のページを撮影",
+                        };
+                        format!("{origin} で「{operation}」を実行します。「常に許可」を選ぶと、このサイトでの読み取り・操作・撮影を以後確認せずに実行できます。")
+                    } else {format!("{} on {origin}. Always allow lets Codex read and interact with this site without asking again.",action.label())};
                     Ok(Some(root.context_window.update(cx, |_, window, cx| {
-                        window.prompt(PromptLevel::Warning, "Allow Codex to use this site?", Some(&detail), &["Deny", "Always ask", "Always allow"], cx)
+                        if ui::ja::enabled() {
+                            window.prompt(PromptLevel::Warning, "Codex にこのサイトの操作を許可しますか？", Some(&detail), &["拒否", "今回のみ許可", "常に許可"], cx)
+                        } else {
+                            window.prompt(PromptLevel::Warning, "Allow Codex to use this site?", Some(&detail), &["Deny", "Allow once", "Always allow"], cx)
+                        }
                     })?))
                 })??;
                 let always = if let Some(prompt) = prompt {
@@ -304,7 +409,7 @@ impl Root {
                     Ok(json!({"type": "inputImage", "imageUrl": format!("data:image/png;base64,{encoded}")}))
                 }, async {
                     timeout.await;
-                    bail!("WebKit did not confirm the result. Check the page before retrying.")
+                    bail!("The browser did not confirm the result. Check the page before retrying.")
                 }).await
             }.await;
             let _ = root.update(cx, |root, _| root.browser_tool_pending = None);

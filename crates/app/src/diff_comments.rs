@@ -217,7 +217,7 @@ impl Root {
         let Some(_thread) = self.thread.as_ref() else {
             return;
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(capture) = _tab.update(cx, |tab, cx| {
             let only_on_drag = cx.try_global::<Settings>().is_some_and(|store| {
                 store
@@ -241,7 +241,7 @@ impl Root {
         self.change_diff_comments(&pending, cx);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn capture_browser_annotation(
         &self,
         thread: String,
@@ -285,7 +285,7 @@ impl Root {
         .detach();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn set_browser_annotation_capture_pending(&self, pending: bool, cx: &mut App) {
         self.thread_composer.update(cx, |composer, cx| {
             composer.set_browser_annotation_capture_pending(pending, cx);

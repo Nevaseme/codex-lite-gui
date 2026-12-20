@@ -293,6 +293,10 @@ impl Root {
             self.load_suggestions(cx);
         }
         if let Some(page) = &self.page {
+            #[cfg(windows)]
+            cx.observe(page, |this, shell, cx| {
+                if shell.read(cx).explore_menu { this.request_sidebar_catalog(cx); }
+            }).detach();
             page.update(cx, |shell, cx| {
                 shell.can_go_back = can_back;
                 shell.can_go_forward = can_forward;

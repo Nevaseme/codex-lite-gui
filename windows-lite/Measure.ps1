@@ -1,9 +1,11 @@
 # Sample without trimming working sets. Run in a separate PowerShell console outside the app.
 [CmdletBinding()]
 param([string]$Label='idle',[int]$Seconds=300,[int]$Rounds=3,[int]$Interval=10,
+      [string]$LiteBinDirectory='',
       [string]$OutputDirectory=(Join-Path $PSScriptRoot 'reports'))
 $ErrorActionPreference='Stop'
 if($Label -notmatch '^[a-zA-Z0-9_-]+$' -or $Seconds -lt 1 -or $Rounds -lt 1 -or $Interval -lt 1){throw 'Invalid sample parameters'}
+if($LiteBinDirectory){$LiteBinDirectory=(Get-Item -LiteralPath $LiteBinDirectory -ErrorAction Stop).FullName}
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $file=Join-Path $OutputDirectory "$Label-$(Get-Date -Format yyyyMMdd-HHmmss).csv"
 function Read-ProcessUsage {
@@ -17,7 +19,9 @@ function Read-ProcessUsage {
         $id=[int]$p.ProcessId
         $stats[$id]=$p
         if($p.Name -eq 'ChatGPT.exe' -and $p.ExecutablePath -like '*\OpenAI.Codex_*\app\ChatGPT.exe'){$roots[$id]='Official'}
-        if($p.Name -in @('codex-gpui.exe','codex-lite-gui.exe','codex-session.exe')){$roots[$id]='Lite'}
+        if($p.Name -in @('codex-gpui.exe','codex-lite-gui.exe','codex-session.exe')){
+            if(!$LiteBinDirectory -or ($p.ExecutablePath -and [IO.Path]::GetDirectoryName($p.ExecutablePath) -eq $LiteBinDirectory)){$roots[$id]='Lite'}
+        }
     }
     # Exclude the build and this monitor. Count Node and other MCP descendants once.
     $exclude=@{[int]$PID=$true}

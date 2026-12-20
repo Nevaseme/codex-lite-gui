@@ -4,7 +4,7 @@
 //! The page is a WKWebView laid over the window's view on macOS ([`page`]). A window without
 //! a native view (gpui's headless renderer) keeps the tab's navigation state and draws no page.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 use gpui::BorrowAppContext as _;
 use gpui::{
     Action, Animation, AnimationExt as _, App, AppContext as _, Bounds, Context, Entity,
@@ -301,6 +301,8 @@ pub enum BrowserEvent {
     /// The annotation toolbar's Discard: the owner confirms, then drops the pending
     /// annotations.
     DiscardAnnotations,
+    #[cfg(windows)]
+    DownloadRequested(u64, Url, String),
     SiteAnnotation(SiteAnnotationRequest),
 }
 
@@ -373,7 +375,7 @@ impl BrowserTab {
             .detach();
         let changes = cx.spawn_in(window, async move |tab, cx| {
             while let Ok(change) = changes.recv().await {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let page::PageChange::Annotation(pick) = change {
                     if tab
                         .update_in(cx, |tab, window, cx| {
@@ -656,6 +658,11 @@ impl BrowserTab {
         self.state.url.is_some() && self.error.is_none()
     }
 
+    #[cfg(windows)]
+    pub fn download_answer(&self, key: u64, allow: bool) {
+        self.page.download_answer(key, allow && !self.hidden && self.error.is_none());
+    }
+
     pub fn pending_annotations(&self) -> usize {
         self.pending_annotations
     }
@@ -674,7 +681,7 @@ impl BrowserTab {
 
     /// Reads the page again after it reported a change, emitting what differs.
     fn page_changed(&mut self, change: page::PageChange, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let page::PageChange::Downloaded(download) = change {
             cx.update_default_global::<crate::screens::settings::browser_settings::DownloadHistory, _>(
                 |history, _| history.0.push(download),
@@ -693,6 +700,11 @@ impl BrowserTab {
             }
             return;
         }
+        #[cfg(windows)]
+        if let page::PageChange::DownloadRequested(key, url, name) = change {
+            cx.emit(BrowserEvent::DownloadRequested(key, url, name));
+            return;
+        }
         let previous = std::mem::replace(&mut self.state, self.page.state());
         if let page::PageChange::Failed(error) = change {
             // The error page draws in place of the native page.
@@ -706,9 +718,9 @@ impl BrowserTab {
             cx.notify();
             return;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let committed = change == page::PageChange::DocumentStarted;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let committed = false;
         let url_changed = previous.url != self.state.url;
         if committed || url_changed {
@@ -724,6 +736,10 @@ impl BrowserTab {
             cx.emit(BrowserEvent::TitleChanged);
         }
         // A same-document navigation commits without a load to finish.
+        #[cfg(windows)]
+        if change == page::PageChange::Finished {
+            self.sync_annotation();
+        }
         let finished = change == page::PageChange::Finished || !self.state.loading;
         if finished && self.load_state == LoadState::Loading {
             self.load_state = LoadState::Loaded;
@@ -882,7 +898,7 @@ impl Render for BrowserTab {
                     .text_size(px(13.))
                     .child(self.address.clone()),
             )
-            .when(!cfg!(windows), |bar| bar.child(self.annotate_button(cx)))
+            .child(self.annotate_button(cx))
             .when(loading, |d| {
                 // The 2 px load indicator along the toolbar's bottom edge (`animate-pulse`).
                 d.child(
@@ -986,13 +1002,13 @@ impl BrowserTab {
                 .items_center()
                 .cursor_pointer()
                 .role(gpui::Role::Button)
-                .aria_label("Annotate this page")
+                .aria_label(crate::ja::tr("Annotate this page"))
                 .bg(t.background_accent)
                 .text_color(t.text_accent)
                 .text_size(px(13.))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(glyph(t.text_accent))
-                .child("Annotating")
+                .child(crate::ja::tr("Annotating"))
                 .on_click(cx.listener(|tab, _, _, cx| tab.toggle_annotation_mode(cx)))
                 .into_any_element();
         }
@@ -1009,10 +1025,10 @@ impl BrowserTab {
         }
         tooltip(
             icon_button("browser-annotate", glyph(t.text_tertiary), t)
-                .aria_label("Annotate this page")
+                .aria_label(crate::ja::tr("Annotate this page"))
                 .on_click(cx.listener(|tab, _, _, cx| tab.toggle_annotation_mode(cx))),
-            "Point at items to ask about or change",
-            Some("⌘⇧."),
+            crate::ja::tr("Point at items to ask about or change"),
+            Some(if cfg!(windows) {"Ctrl+Shift+."} else {"⌘⇧."}),
             Side::Bottom,
         )
         .into_any_element()
@@ -1043,7 +1059,7 @@ impl BrowserTab {
             action(
                 "browser-annotations-discard",
                 "shortcut-trash",
-                "Discard annotations",
+                crate::ja::tr("Discard annotations"),
                 |_, cx| cx.emit(BrowserEvent::DiscardAnnotations),
             )
             .into_any_element()
@@ -1058,11 +1074,11 @@ impl BrowserTab {
                 .into_any_element()
         };
         let status = if count > 0 {
-            format!("Annotating · {count}")
+            format!("{} · {count}", crate::ja::tr("Annotating"))
         } else {
-            "Annotating".to_owned()
+            crate::ja::tr("Annotating").to_owned()
         };
-        let send_label = if count == 1 {
+        let send_label = if crate::ja::enabled() { format!("注釈{count}件を送信") } else if count == 1 {
             "Send 1 pending annotation".to_owned()
         } else {
             format!("Send {count} pending annotations")
@@ -1098,7 +1114,7 @@ impl BrowserTab {
         div()
             .id("browser-annotation-toolbar")
             .role(gpui::Role::Toolbar)
-            .aria_label("Browser annotations")
+            .aria_label(crate::ja::tr("Browser annotations"))
             .flex_none()
             .h(px(44.))
             .px(px(8.))
@@ -1115,7 +1131,7 @@ impl BrowserTab {
                     .child(action(
                         "browser-annotations-exit",
                         "close",
-                        "Exit annotation mode",
+                        crate::ja::tr("Exit annotation mode"),
                         |tab, cx| tab.set_annotating(false, cx),
                     ))
                     .child(discard),

@@ -35,7 +35,7 @@ impl EventEmitter<Back> for DownloadHistoryPage {}
 impl DownloadHistoryPage {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let search =
-            cx.new(|cx| Composer::settings_compact_field("Search download history", "", cx));
+            cx.new(|cx| Composer::settings_compact_field(crate::ja::tr("Search download history"), "", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<DownloadHistory>(|_, cx| cx.notify())
             .detach();
@@ -86,7 +86,7 @@ fn row(index: usize, download: &Download, t: &Theme) -> Div {
             .child(
                 action(
                     "download-history-reveal",
-                    "Show in folder",
+                    crate::ja::tr("Show in folder"),
                     Kind::Secondary,
                     false,
                     t,
@@ -94,7 +94,7 @@ fn row(index: usize, download: &Download, t: &Theme) -> Div {
                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
             )
             .child(
-                action("download-history-remove", "Remove", Kind::Danger, false, t).on_click(
+                action("download-history-remove", crate::ja::tr("Remove"), Kind::Danger, false, t).on_click(
                     move |_, _, cx| {
                         cx.update_global::<DownloadHistory, _>(|history, _| {
                             history
@@ -136,11 +136,11 @@ impl Render for DownloadHistoryPage {
             .gap(px(4.))
             .cursor_pointer()
             .child(icon("arrow-left", 16., t.text_tertiary).runtime())
-            .child(text("Browser", 13., 18., 430., t.text_tertiary))
+            .child(text(crate::ja::tr("Browser"), 13., 18., 430., t.text_tertiary))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Back)));
         let clear = action(
             "download-history-clear",
-            "Clear all",
+            crate::ja::tr("Clear all"),
             Kind::Secondary,
             downloads.is_empty(),
             t,
@@ -153,13 +153,13 @@ impl Render for DownloadHistoryPage {
         let list = if rows.is_empty() {
             let (title, detail) = if query.is_empty() {
                 (
-                    "No downloads yet",
-                    "Files downloaded from the built-in browser will appear here",
+                    crate::ja::tr("No downloads yet"),
+                    crate::ja::tr("Files downloaded from the built-in browser will appear here"),
                 )
             } else {
                 (
-                    "No matching downloads",
-                    "Try searching for a different filename or address",
+                    crate::ja::tr("No matching downloads"),
+                    crate::ja::tr("Try searching for a different filename or address"),
                 )
             };
             div()
@@ -185,7 +185,7 @@ impl Render for DownloadHistoryPage {
             .child(list);
         frame(
             "download-history-page",
-            "Download history",
+            crate::ja::tr("Download history"),
             vec![back.into_any_element()],
             content,
             None,

@@ -1,6 +1,9 @@
 //! Windows tabs own child HWNDs. No WebView2 process or profile is needed for chat.
+#[path = "windows_controls.rs"]
+mod controls;
 use super::{Bounds, LoadError, PageChange, PageState, Pixels, Url, Window};
 use async_channel::Sender;
+use controls::Controls;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -16,7 +19,7 @@ pub(in crate::browser) struct WebPage {
     state: Rc<RefCell<PageState>>,
     changed: Sender<PageChange>,
     hidden: Cell<bool>,
-    visible: Cell<bool>,
+    controls: Rc<Controls>,
     bounds: Cell<Option<Bounds<Pixels>>>,
 }
 
@@ -55,7 +58,7 @@ impl WebPage {
             state: Rc::new(RefCell::new(PageState::default())),
             changed,
             hidden: Cell::new(false),
-            visible: Cell::new(false),
+            controls: Rc::default(),
             bounds: Cell::new(None),
         })
     }
@@ -68,6 +71,7 @@ impl WebPage {
         window: &Parent,
         state: &Rc<RefCell<PageState>>,
         changed: &Sender<PageChange>,
+        controls: &Rc<Controls>,
     ) -> Option<WebView> {
         let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
             .join("CodexLite")
@@ -76,7 +80,9 @@ impl WebPage {
         let mut profile = wry::WebContext::new(Some(dir));
         let (titles, loads, tabs) = (changed.clone(), changed.clone(), changed.clone());
         let (title_state, load_state) = (state.clone(), state.clone());
-        WebViewBuilder::new_with_web_context(&mut profile)
+        let downloads = changed.clone();
+        let nav = controls.clone();
+        let view = WebViewBuilder::new_with_web_context(&mut profile)
             .with_visible(false)
             .with_focused(false)
             .with_devtools(false)
@@ -89,7 +95,19 @@ impl WebPage {
                 }
                 wry::NewWindowResponse::Deny
             })
-            .with_download_started_handler(|_, _| false)
+            .with_download_completed_handler(move |address, path, ok| {
+                if ok
+                    && let Some(path) = path
+                    && let Some(url) = web_url(&address)
+                {
+                    let item = crate::screens::settings::browser_settings::Download {
+                        path,
+                        source: url.origin().ascii_serialization(),
+                        time: chrono::Utc::now().timestamp_millis(),
+                    };
+                    let _ = downloads.try_send(PageChange::Downloaded(item));
+                }
+            })
             .with_document_title_changed_handler(move |title| {
                 title_state.borrow_mut().title = title;
                 let _ = titles.try_send(PageChange::Changed);
@@ -103,13 +121,16 @@ impl WebPage {
                     page.loading = loading;
                 }
                 let _ = loads.try_send(if loading {
-                    PageChange::Changed
+                    nav.reset();
+                    PageChange::DocumentStarted
                 } else {
                     PageChange::Finished
                 });
             })
             .build_as_child(window)
-            .ok()
+            .ok()?;
+        controls.install(&view.webview(), changed).ok()?;
+        Some(view)
     }
 
     pub(super) fn load(&mut self, url: &Url) {
@@ -130,6 +151,7 @@ impl WebPage {
         if self.pending.replace(Some(url.clone())).is_some() {
             return;
         }
+        let controls = self.controls.clone();
         let slot = Rc::downgrade(&self.view);
         let (state, changed, pending, owner) = (
             self.state.clone(),
@@ -148,7 +170,8 @@ impl WebPage {
                     })
                     .ok()
                     .flatten();
-                let view = handle.and_then(|h| Self::create(&Parent(h), &state, &changed));
+                let view =
+                    handle.and_then(|h| Self::create(&Parent(h), &state, &changed, &controls));
                 let Some(slot) = slot.upgrade() else { return };
                 let _ = slot.set(view);
                 let target = pending.take();
@@ -228,11 +251,14 @@ impl WebPage {
         let Some(view) = self.webview() else { return };
         let show =
             !self.hidden.get() && self.bounds.get().is_some() && self.state.borrow().url.is_some();
-        if show == self.visible.get() {
+        if show == self.controls.visible.get() {
             return;
         }
         if view.set_visible(show).is_ok() {
-            self.visible.set(show);
+            self.controls.visible.set(show);
+            if !show {
+                self.controls.pending_download_cancel();
+            }
             let _ = view.set_memory_usage_level(if show {
                 MemoryUsageLevel::Normal
             } else {

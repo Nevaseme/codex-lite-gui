@@ -4,7 +4,7 @@ use crate::screens::diff::panel::comments::browser::{
     self, CommentMetadata, Selection, SelectionKind,
 };
 use crate::screens::diff::panel::comments::{Comment, Position, Side};
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 use gpui::{AppContext as _, Bounds, Window, point, size};
 use gpui::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -13,7 +13,7 @@ use gpui::{
 use std::num::NonZeroU32;
 use theme::ActiveTheme as _;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Pick {
@@ -43,7 +43,7 @@ struct Draft {
     _observe: gpui::Subscription,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn screenshot_rect(
     context: &browser::Context,
     kind: SelectionKind,
@@ -64,7 +64,7 @@ fn screenshot_rect(
 
 impl BrowserTab {
     /// Start the capture while the annotation's document is still current.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn annotation_screenshot(
         &self,
         comment: &Comment,
@@ -133,7 +133,7 @@ impl BrowserTab {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn select_annotation(
         &mut self,
         pick: Pick,
@@ -284,7 +284,7 @@ impl BrowserTab {
                 SelectionKind::Region => "Selected area",
                 _ => "Selected text",
             };
-            format!("{label} {index}")
+            format!("{} {index}",crate::ja::tr(label))
         };
         let labels =
             std::iter::once(draft.kind).chain(draft.context.additional_selections.iter().map(
@@ -298,7 +298,7 @@ impl BrowserTab {
             .role(gpui::Role::Button)
             .cursor_pointer()
             .px(px(8.))
-            .child(crate::text("Cancel", 13., 22., 500., t.text_secondary))
+            .child(crate::text(crate::ja::tr("Cancel"), 13., 22., 500., t.text_secondary))
             .on_click(cx.listener(|tab, _, _, cx| {
                 tab.reset_annotation();
                 cx.notify();
@@ -306,7 +306,7 @@ impl BrowserTab {
         let add = div()
             .id("browser-comment-add")
             .role(gpui::Role::Button)
-            .aria_label("Add comment")
+            .aria_label(crate::ja::tr("Add comment"))
             .aria_disabled(!enabled)
             .w(px(28.))
             .h(px(28.))

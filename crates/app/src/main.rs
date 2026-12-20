@@ -117,6 +117,7 @@ fn main() {
     };
     // Project new threads start in: `$CODEX_GPUI_CWD`, else the launch directory.
     let cwd = std::env::var_os("CODEX_GPUI_CWD")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default()

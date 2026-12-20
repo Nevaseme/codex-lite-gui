@@ -476,6 +476,11 @@ impl Root {
 
     pub(crate) fn reset_sidebar_layout(&mut self, cx: &mut Context<Self>) {
         self.sidebar_scope = None;
+        #[cfg(windows)]
+        {
+            self.catalog_requested = false;
+            self.catalog_refreshed = None;
+        }
         self.sidebar_save = None;
         self.set_sidebar_layout(Arc::default(), cx);
         self.set_security_cloud(false, cx);
@@ -533,12 +538,34 @@ impl Root {
         }
     }
 
+    // An unscoped status RPC starts temporary MCP servers. The Explore
+    // menu is the consumer of the live global catalog, not the chat.
+    #[cfg(windows)]
+    pub(crate) fn request_sidebar_catalog(&mut self, cx: &mut Context<Self>) {
+        if !self.ready
+            || self.signed_out()
+            || self.sidebar_save.is_some()
+            || self
+                .catalog_refreshed
+                .is_some_and(|at| at.elapsed().as_secs() < 60)
+            || (self.catalog_requested && self.destination_load.is_some())
+        {
+            return;
+        }
+        self.catalog_requested = true;
+        self.load_destinations(cx);
+    }
+
     pub(crate) fn load_destinations(&mut self, cx: &mut Context<Self>) {
         if self.sidebar_save.is_some() {
             return;
         }
         self.destination_load = None;
         self.set_unread_destinations(None, cx);
+        #[cfg(windows)]
+        let fetch_catalog = self.catalog_requested;
+        #[cfg(not(windows))]
+        let fetch_catalog = true;
         let host = self.host.clone();
         let authenticated = self.chatgpt_account;
         let read = cx.background_spawn(async move { persisted(host.as_ref(), authenticated) });
@@ -564,14 +591,20 @@ impl Root {
                 // the costly RPC. Dropping an already-sent RPC cannot cancel
                 // the temporary MCP processes spawned for it by app-server.
                 #[cfg(windows)]
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(650))
-                    .await;
-                let catalog = match catalog(&bridge).await {
-                    Ok(catalog) => Some(catalog),
-                    Err(error) => {
-                        eprintln!("codex-gpui: cannot read the MCP catalog: {error:#}");
-                        None
+                if fetch_catalog {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(120))
+                        .await;
+                }
+                let catalog = if !fetch_catalog {
+                    None
+                } else {
+                    match catalog(&bridge).await {
+                        Ok(catalog) => Some(catalog),
+                        Err(error) => {
+                            eprintln!("codex-gpui: cannot read the MCP catalog: {error:#}");
+                            None
+                        }
                     }
                 };
                 let current = cx
@@ -592,6 +625,10 @@ impl Root {
             .await;
             this.update(cx, |this, cx| {
                 this.destination_load = None;
+                #[cfg(windows)]
+                if fetch_catalog {
+                    this.catalog_refreshed = Some(std::time::Instant::now());
+                }
                 match result {
                     Ok((unread, security_cloud)) => {
                         this.set_unread_destinations(unread, cx);

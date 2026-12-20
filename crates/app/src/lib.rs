@@ -655,6 +655,10 @@ pub struct Root {
     /// The sidebar `Cloud` group's `/wham/tasks/list` read; a newer read or a new host drops it.
     cloud_load: Option<Task<()>>,
     destination_load: Option<Task<()>>,
+    #[cfg(windows)]
+    catalog_requested: bool,
+    #[cfg(windows)]
+    catalog_refreshed: Option<std::time::Instant>,
     sidebar_layout: Arc<ui::SidebarLayout>,
     sidebar_scope: Option<Option<destinations::Scope>>,
     sidebar_save: Option<Task<()>>,
@@ -1054,6 +1058,12 @@ impl Root {
             }
         })
         .detach();
+        #[cfg(windows)]
+        cx.observe(&shell, |this, shell, cx| {
+            if shell.read(cx).explore_menu {
+                this.request_sidebar_catalog(cx);
+            }
+        }).detach();
         cx.observe_in(&shell, window, |this, _, window, cx| {
             this.save(window, cx);
             cx.notify();
@@ -1093,7 +1103,7 @@ impl Root {
                     );
                 }
             }
-            if active && this.ready && !this.signed_out() {
+            if !cfg!(windows) && active && this.ready && !this.signed_out() {
                 this.load_destinations(cx);
             }
         })
@@ -1249,6 +1259,10 @@ impl Root {
             project_load: None,
             cloud_load: None,
             destination_load: None,
+            #[cfg(windows)]
+            catalog_requested: false,
+            #[cfg(windows)]
+            catalog_refreshed: None,
             sidebar_layout: Arc::default(),
             sidebar_scope: None,
             sidebar_save: None,
@@ -4279,6 +4293,10 @@ impl Root {
                         let label = tab.read(cx).title();
                         split.update(cx, |split, cx| split.set_tab_label(index, label, cx));
                     }
+                }
+                #[cfg(windows)]
+                BrowserEvent::DownloadRequested(id, url, name) => {
+                    this.confirm_browser_download(tab.clone(), *id, url.clone(), name.clone(), cx);
                 }
                 BrowserEvent::SendAnnotations => this.send_browser_annotations(window, cx),
                 BrowserEvent::DiscardAnnotations => {
@@ -8597,6 +8615,8 @@ impl Root {
                 }
                 "mcpServer/oauthLogin/completed" if self.ready && !self.signed_out() =>
                 {
+                    #[cfg(windows)]
+                    { self.catalog_refreshed = None; }
                     self.load_destinations(cx);
                 }
                 "turn/started" => {
