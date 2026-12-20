@@ -4,11 +4,19 @@ param([Parameter(Mandatory)][string]$Build,
       [Parameter(Mandatory)][string]$Fixture,
       [ValidateRange(1,10)][int]$Pair=1,
       [ValidatePattern('^LiteTestOnly[0-9a-f]{12}$')][string]$TestWindow,
+      [ValidatePattern('^CanvasQA[0-9a-f]{12}$')][string]$Canvas,
       [switch]$Submit)
 $ErrorActionPreference='Stop'
 if(Get-Process -Name codex-session,codex-gpui,codex-lite-gui -ErrorAction SilentlyContinue){throw 'Lite already open'}
 $fixturePath=(Resolve-Path -LiteralPath $Fixture).Path
-if($TestWindow){
+if($Canvas){
+    if($TestWindow){throw 'Expected one test type'}
+    & "$PSScriptRoot/CanvasWindow.ps1" -Fixture $fixturePath -Name $Canvas -Mode Check
+    $text=(Get-Content -LiteralPath "$PSScriptRoot/CanvasPrompt.txt" -Raw).Trim().Replace('{{NAME}}',$Canvas)
+    $allowed=@{}
+    $trialName="canvas-$Pair"
+    if(Test-Path -LiteralPath "$fixturePath/$trialName"){throw 'Trial already recorded'}
+}elseif($TestWindow){
     $text="Windowsアプリの画面操作機能だけを使い、タイトルが「${TestWindow}」の試験用ウィンドウのみで次の操作を順番に行ってください。専用のwindows_appが使える場合は優先してください。Queryの入力欄をLiteFillに置換し、UseLiteにチェック、Choiceを選択。FileName欄に「報告 01」と入力し、SaveAsを1度だけ押してください。Savedを確認したらNewDocumentを押し、Emptyを確認してReopenを押す。Verifiedが表示されチェックと選択が復元されたらVerifiedとだけ返してください。ウィンドウの一覧取得とこの試験画面の操作を許可します。ほかの窓の中身やファイルは読まず、シェル、スクリプトによる直接操作、外部通信は使わないでください。拒否や失敗があればそこで止まり、理由を短く返してください。"
     $ownedId=[int](Get-Content -LiteralPath "$fixturePath/$TestWindow.pid")
     $target=Get-Process -Id $ownedId
@@ -36,7 +44,9 @@ $env:CODEX_LITE_TRACE_METHODS='1'
 $root=New-Item -Type Directory -Path (Join-Path $env:TEMP ('lt-'+[guid]::NewGuid().ToString('N').Substring(0,8)))
 $work=New-Item -Type Directory -Path "$root/empty"
 $env:CODEX_GPUI_CWD=$work.FullName
-$env:LOCALAPPDATA="$root\local"
+# Exercise the installed Windows MCP and Node runtimes in the canvas trial.
+# Lite's settings, working folder and logs remain isolated.
+if(!$Canvas){$env:LOCALAPPDATA="$root\local"}
 $env:APPDATA="$root\app"
 $d=New-Item -ItemType Directory -Path "$env:APPDATA\codex-gpui"
 $plan='gpt-6.2-sol'
@@ -64,7 +74,7 @@ try{
     for($i=0;$i -lt 40;$i++){Start-Sleep -Milliseconds 300; if((Get-LiteStatus).ready){break}}
     $s=Get-LiteStatus
     if($s.pid -ne $owned.Id -or !$s.ready -or $s.busy -or $s.clients){throw 'Different session'}
-    $sock=@(Get-ChildItem "$env:LOCALAPPDATA\CodexLite" -Filter '*.sock')
+    $sock=@(Get-ChildItem "$env:LOCALAPPDATA\CodexLite" -Filter '*.sock' | Where-Object {$_.LastWriteTime -ge $owned.StartTime.AddSeconds(-1)})
     if($sock.Count -ne 1){throw 'Ambiguous socket'}
     $socket=[Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::Unix,[Net.Sockets.SocketType]::Stream,[Net.Sockets.ProtocolType]::Unspecified)
     $socket.Connect([Net.Sockets.UnixDomainSocketEndPoint]::new($sock[0].FullName))
@@ -98,6 +108,7 @@ try{
     Start-Sleep -Seconds 4
     $s=Get-LiteStatus
     if($s.pid -ne $owned.Id -or $s.clients -ne 2 -or $s.busy -or ![WindowSmoke]::IsWindowVisible($hw)){throw 'Missing test client'}
+    if($Canvas){& "$PSScriptRoot/CanvasWindow.ps1" -Fixture $fixturePath -Name $Canvas -Mode Check}
     [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()|Set-Content "$record/send-ms.txt"
     $response=Invoke-LiteRpc 'turn/start' @{threadId=$tid;model=$plan;effort=$effort;input=@(@{type='text';text=$text})}
     $turn=$response.turn.id
