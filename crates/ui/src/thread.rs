@@ -2651,8 +2651,14 @@ impl ThreadView {
             col = col.child(self.timestamp(at, window, t));
         }
         let sent_at = turn.started_at.and_then(|at| {
-            chrono::DateTime::from_timestamp(at + self.clock.utc_offset, 0)
-                .map(|at| at.format("%A %-I:%M %p").to_string())
+            chrono::DateTime::from_timestamp(at + self.clock.utc_offset, 0).map(|at| {
+                at.format(if crate::ja::enabled() {
+                    "%-m月%-d日 %H:%M"
+                } else {
+                    "%A %-I:%M %p"
+                })
+                .to_string()
+            })
         });
         let mut button_focus = |name: &str| {
             self.turn_focus
@@ -2751,7 +2757,11 @@ impl ThreadView {
                     turn.duration_ms.unwrap_or(0) / 1000
                 }
             });
-            let label = format!("Worked for {}", duration(secs));
+            let label = if crate::ja::enabled() {
+                format!("作業時間  {}", duration(secs))
+            } else {
+                format!("Worked for {}", duration(secs))
+            };
             let open = self.expanded.contains(&turn.id)
                 || self.find.as_ref().is_some_and(|find| {
                     turn.items[..turn.items.len() - 1].iter().any(|item| {
@@ -2910,7 +2920,11 @@ impl ThreadView {
             col = col
                 .child(div().h(px(16.)))
                 .child(disclosure(
-                    format!("Working for {}", duration(secs)),
+                    if crate::ja::enabled() {
+                        format!("作業中  {}", duration(secs))
+                    } else {
+                        format!("Working for {}", duration(secs))
+                    },
                     None,
                     false,
                     window,
@@ -3626,8 +3640,8 @@ impl Render for ThreadView {
                                     .child(div().id("restore-worktree").role(gpui::Role::Button).aria_label("Restore worktree").tab_index(0)
                                         .child(text("Restore worktree", 14., 20., 500., t.text))
                                         .on_click(cx.listener(|_, _, _, cx| cx.emit(GitAction::RestoreWorktree))))
-                                    .child(div().id("retry-worktree").role(gpui::Role::Button).aria_label("Retry").tab_index(0)
-                                        .child(text("Retry", 14., 20., 500., t.text))
+                                    .child(div().id("retry-worktree").role(gpui::Role::Button).aria_label(crate::ja::tr("Retry")).tab_index(0)
+                                        .child(text(crate::ja::tr("Retry"), 14., 20., 500., t.text))
                                         .on_click(cx.listener(|_, _, _, cx| cx.emit(GitAction::Refresh)))))
                             })
                             .when_some(self.git_phase, |d, phase| d.child(text(phase, 14., 20., 400., t.text_secondary)))
@@ -3954,6 +3968,15 @@ fn day_and_time(at: i64, now: i64, utc_offset: i64) -> (String, String) {
     let (local, today) = (at + utc_offset, now + utc_offset);
     let t = chrono::DateTime::from_timestamp(local, 0).unwrap_or_default();
     let days = (today.div_euclid(86_400) - local.div_euclid(86_400)).max(0);
+    if crate::ja::enabled() {
+        let day = match days {
+            0 => "今日".to_owned(),
+            1 => "昨日".to_owned(),
+            2..=365 => t.format("%-m月%-d日").to_string(),
+            _ => t.format("%Y年%-m月%-d日").to_string(),
+        };
+        return (day, t.format(" %H:%M").to_string());
+    }
     let day = match days {
         0 => "Today".to_owned(),
         1 => "Yesterday".to_owned(),

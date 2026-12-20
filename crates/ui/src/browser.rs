@@ -360,8 +360,9 @@ impl EventEmitter<BrowserAnnotationAdded> for BrowserTab {}
 impl BrowserTab {
     pub fn new(url: Option<Url>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (changed, changes) = async_channel::unbounded();
-        let page = page::Page::new(window, changed);
-        let address = cx.new(|cx| Composer::address_field("Address", ADDRESS_PLACEHOLDER, cx));
+        let page = page::Page::new(window, changed, cx);
+        let address =
+            cx.new(|cx| Composer::address_field("Address", crate::ja::tr(ADDRESS_PLACEHOLDER), cx));
         cx.subscribe(&address, |tab, address, _: &SettingsFieldSubmit, cx| {
             let input = address.read(cx).field_text().to_owned();
             tab.navigate(&input, cx);
@@ -394,7 +395,7 @@ impl BrowserTab {
                     }
                     continue;
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let page::PageChange::NewWindow(url) = change {
                     let opened = tab.update_in(cx, |_, window, cx| {
                         window.dispatch_action(Box::new(OpenBrowserTab(Some(url.into()))), cx)
@@ -848,21 +849,21 @@ impl Render for BrowserTab {
                     .child(nav(
                         "browser-back",
                         back,
-                        "Back",
+                        crate::ja::tr("Back"),
                         self.can_go_back(),
                         Self::go_back,
                     ))
                     .child(nav(
                         "browser-forward",
                         forward,
-                        "Next",
+                        crate::ja::tr("Next"),
                         self.can_go_forward(),
                         Self::go_forward,
                     ))
                     .child(tooltip(
                         icon_button("browser-reload", div().flex().child(reload), t)
                             .on_click(cx.listener(|tab, _, _, cx| tab.reload(false, cx))),
-                        "Reload page",
+                        crate::ja::tr("Reload page"),
                         None,
                         Side::Bottom,
                     )),
@@ -881,7 +882,7 @@ impl Render for BrowserTab {
                     .text_size(px(13.))
                     .child(self.address.clone()),
             )
-            .child(self.annotate_button(cx))
+            .when(!cfg!(windows), |bar| bar.child(self.annotate_button(cx)))
             .when(loading, |d| {
                 // The 2 px load indicator along the toolbar's bottom edge (`animate-pulse`).
                 d.child(
@@ -934,9 +935,15 @@ impl Render for BrowserTab {
                         .justify_center()
                         .gap(px(4.))
                         .child(icon("sidebar-cmd-browser", 24., t.text_secondary).mb(px(4.)))
-                        .child(text("Start browsing", 14., 20., 500., t.text))
                         .child(text(
-                            "Enter a URL to open a page",
+                            crate::ja::tr("Start browsing"),
+                            14.,
+                            20.,
+                            500.,
+                            t.text,
+                        ))
+                        .child(text(
+                            crate::ja::tr("Enter a URL to open a page"),
                             14.,
                             20.,
                             400.,
@@ -1170,7 +1177,7 @@ impl BrowserTab {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(t.text)
                     .mb(px(8.))
-                    .child("This site can't be reached"),
+                    .child(crate::ja::tr("This site can't be reached")),
             )
             .child(paragraph(error.summary().into(), t.text_secondary))
             .child(
@@ -1179,7 +1186,7 @@ impl BrowserTab {
                     .text_size(px(14.))
                     .line_height(px(22.))
                     .text_color(t.text_secondary)
-                    .child("Try:")
+                    .child(crate::ja::tr("Try:"))
                     .child(item("Checking the connection".into()))
                     .child(
                         item("".into()).child(
@@ -1187,7 +1194,9 @@ impl BrowserTab {
                                 .id("browser-error-details-link")
                                 .cursor_pointer()
                                 .text_color(t.text_link)
-                                .child("Checking the proxy, firewall, and DNS configuration")
+                                .child(crate::ja::tr(
+                                    "Checking the proxy, firewall, and DNS configuration",
+                                ))
                                 .on_click(cx.listener(|tab, _, _, cx| {
                                     tab.error_details = !tab.error_details;
                                     cx.notify();
@@ -1219,7 +1228,7 @@ impl BrowserTab {
                         .line_height(px(18.))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(t.text)
-                        .child("Reload")
+                        .child(crate::ja::tr("Reload"))
                         .on_click(cx.listener(|tab, _, _, cx| tab.reload(false, cx))),
                 ),
             )

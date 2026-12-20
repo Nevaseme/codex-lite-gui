@@ -139,7 +139,7 @@ pub mod workspace {
                 div()
                     .id("workspace-add")
                     .role(gpui::Role::Button)
-                    .aria_label("Add project")
+                    .aria_label(crate::ja::tr("Add project"))
                     .relative()
                     .w_full()
                     .h(px(40.))
@@ -154,7 +154,13 @@ pub mod workspace {
                         border: Some((px(1.), t.border)),
                         ..Default::default()
                     }))
-                    .child(text("Add project", 13., 18., 430., button_text)),
+                    .child(text(
+                        crate::ja::tr("Add project"),
+                        13.,
+                        18.,
+                        430.,
+                        button_text,
+                    )),
                 &add_focus,
                 theme::Theme::RADIUS_FULL,
                 px(2.),
@@ -196,7 +202,7 @@ pub mod workspace {
                             .py(px(8.))
                             .rounded(px(8.))
                             .hover(|s| s.bg(t.menu_item_hover))
-                            .child(text(label, 14., 20., 430., t.text)),
+                            .child(text(crate::ja::label(label), 14., 20., 430., t.text)),
                         &focus,
                         px(8.),
                         px(0.),
@@ -528,10 +534,10 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
 
 /// The nav row text for section `label` (`settings.nav.deviceStorage` for `Storage`).
 fn nav_label(label: &'static str) -> &'static str {
-    match label {
+    crate::ja::tr(match label {
         "Storage" => "Device storage",
         label => label,
-    }
+    })
 }
 
 /// State the nav and the page share: the open section, the search query and the settings.
@@ -582,7 +588,15 @@ impl SettingsPage {
             .map(|(home, _)| home.to_string())
             .next()
             .unwrap_or_default();
-        let projectless_default = format!("{home}/Documents/Codex");
+        let projectless_default = if cfg!(windows) {
+            std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+                .join("Documents")
+                .join("Codex")
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            format!("{home}/Documents/Codex")
+        };
         let values = config.clone();
         Self {
             section: "General",
@@ -733,6 +747,10 @@ impl SettingsPage {
 
     pub fn take_pending_instructions(&mut self) -> Vec<SettingChanged> {
         std::mem::take(&mut self.pending_instructions)
+    }
+
+    pub fn current_section(&self) -> &'static str {
+        self.section
     }
 
     pub fn select_section(&mut self, label: &'static str, cx: &mut Context<Self>) {
@@ -909,7 +927,7 @@ impl SettingsNav {
         let focus = focus::handle("settings-search", 0, window, cx);
         self.focus = focus.read(cx).handle.clone();
         let (s, color) = if query.is_empty() {
-            ("Search".to_string(), t.text_tertiary)
+            (crate::ja::tr("Search").to_string(), t.text_tertiary)
         } else {
             (query.to_string(), t.text)
         };
@@ -1046,8 +1064,14 @@ impl SettingsNav {
             .rounded(Theme::RADIUS_LG)
             .cursor_pointer()
             .hover(move |s| s.bg(fill))
-            .child(text(row, 14., 20., 400., t.text))
-            .child(text(label, 12., 16., 400., t.text_tertiary))
+            .child(text(crate::ja::label(row), 14., 20., 400., t.text))
+            .child(text(
+                crate::ja::label(label),
+                12.,
+                16.,
+                400.,
+                t.text_tertiary,
+            ))
             .on_click(cx.listener(move |this, _, window, cx| this.open(label, window, cx)))
     }
 }
@@ -1064,7 +1088,9 @@ fn row_matches(needle: &str) -> impl Iterator<Item = (&'static str, &'static str
     SEARCH_INDEX
         .lines()
         .filter_map(|line| line.split_once('\t'))
-        .filter(move |(_, row)| row.to_lowercase().contains(needle))
+        .filter(move |(_, row)| {
+            row.to_lowercase().contains(needle) || crate::ja::tr(row).contains(needle)
+        })
 }
 
 impl Render for SettingsNav {
@@ -1096,6 +1122,7 @@ impl Render for SettingsNav {
             || matches!(&cx.try_global::<account::State>().map(|s| &s.profile),
                 Some(computer_use::Load::Ready(p)) if p.agreements());
         let visible = |label: &str| match label {
+            "Appshots" | "Computer history" if cfg!(windows) => false,
             "Import" => import_visible,
             "Cloud computer" => false,
             // 26.1120 lists it only while its own page is open (no row in its capture).
@@ -1117,7 +1144,9 @@ impl Render for SettingsNav {
             let rows: Vec<_> = items
                 .iter()
                 .filter(|(label, _)| {
-                    nav_label(label).to_lowercase().contains(&needle) && visible(label)
+                    (nav_label(label).to_lowercase().contains(&needle)
+                        || label.to_lowercase().contains(&needle))
+                        && visible(label)
                 })
                 .map(|&(label, glyph)| self.item(label, glyph, label == section, &t, window, cx))
                 .collect();
@@ -1125,7 +1154,7 @@ impl Render for SettingsNav {
                 continue;
             }
             sections.push(sidebar_section(
-                *heading,
+                crate::ja::tr(heading),
                 div().flex().flex_col().gap(px(1.)).children(rows),
                 cx,
             ));
@@ -1166,7 +1195,8 @@ impl Render for SettingsNav {
                             .items_center()
                             .justify_between()
                             .child(
-                                text("Settings", 18., 24., 600., t.text).font_family("OpenAI Sans"),
+                                text(crate::ja::tr("Settings"), 18., 24., 600., t.text)
+                                    .font_family("OpenAI Sans"),
                             )
                             .children(host_filter),
                     )
@@ -1189,7 +1219,7 @@ impl Render for SettingsNav {
                     .children(sections)
                     .when(empty, |d| {
                         d.child(div().px(px(16.)).py(px(8.)).child(text(
-                            "No results found",
+                            crate::ja::tr("No results found"),
                             14.,
                             21.,
                             430.,
@@ -1232,12 +1262,33 @@ const CLOSE_OPTIONS: &[(&str, &str)] = &[
 /// `Send shortcut` options (`settings.general.enterBehavior.*`), default first.
 const SEND_OPTIONS: &[(&str, &str)] = &[
     ("enter", "Enter"),
-    ("cmdIfMultiline", "⌘ + Enter for multiline prompts"),
-    ("cmdAlways", "⌘ + Enter always"),
+    (
+        "cmdIfMultiline",
+        if cfg!(windows) {
+            "複数行のとき Ctrl+Enter"
+        } else {
+            "⌘ + Enter for multiline prompts"
+        },
+    ),
+    (
+        "cmdAlways",
+        if cfg!(windows) {
+            "常に Ctrl+Enter"
+        } else {
+            "⌘ + Enter always"
+        },
+    ),
 ];
 
 /// The integrated terminal's shell when none is chosen: `$SHELL`, else `/bin/sh`.
 pub fn default_shell() -> String {
+    #[cfg(windows)]
+    if let Some((path, _)) = SHELL_OPTIONS.first() {
+        return (*path).to_owned();
+    }
+    if cfg!(windows) {
+        return "powershell.exe".into();
+    }
     std::env::var("SHELL")
         .ok()
         .filter(|s| s.starts_with('/'))
@@ -1245,6 +1296,7 @@ pub fn default_shell() -> String {
 }
 
 /// The absolute paths `/etc/shells` lists, in order, without comments, blanks or repeats.
+#[cfg(any(not(windows), test))]
 fn parse_shells(text: &str) -> Vec<&str> {
     let mut shells = Vec::new();
     for line in text.lines().map(str::trim) {
@@ -1258,19 +1310,46 @@ fn parse_shells(text: &str) -> Vec<&str> {
 /// `Integrated terminal shell` options `(path, basename)`: the existing shells `/etc/shells`
 /// lists, one per real file (`/bin/bash` and a merged `/usr/bin/bash` show once).
 static SHELL_OPTIONS: std::sync::LazyLock<Vec<(&str, &str)>> = std::sync::LazyLock::new(|| {
-    let text = std::fs::read_to_string("/etc/shells").unwrap_or_default();
-    let mut seen = std::collections::HashSet::new();
-    parse_shells(&text)
+    #[cfg(windows)]
+    {
+        let programs = std::path::PathBuf::from(
+            std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into()),
+        );
+        let windows = std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
+        );
+        return [
+            (programs.join(r"PowerShell\7\pwsh.exe"), "PowerShell 7"),
+            (
+                windows.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+                "Windows PowerShell",
+            ),
+            (windows.join(r"System32\cmd.exe"), "コマンド プロンプト"),
+        ]
         .into_iter()
-        .filter(|path| {
-            std::fs::canonicalize(path).is_ok_and(|real| real.is_file() && seen.insert(real))
+        .filter(|(path, _)| path.is_file())
+        .map(|(path, name)| {
+            let path: &'static str = path.to_string_lossy().into_owned().leak();
+            (path, name)
         })
-        .map(|path| {
-            // Leaked once per process: the select menu takes `'static` options.
-            let path: &'static str = path.to_owned().leak();
-            (path, path.rsplit('/').next().unwrap_or(path))
-        })
-        .collect()
+        .collect();
+    }
+    #[cfg(not(windows))]
+    {
+        let text = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        parse_shells(&text)
+            .into_iter()
+            .filter(|path| {
+                std::fs::canonicalize(path).is_ok_and(|real| real.is_file() && seen.insert(real))
+            })
+            .map(|path| {
+                // Leaked once per process: the select menu takes `'static` options.
+                let path: &'static str = path.to_owned().leak();
+                (path, path.rsplit('/').next().unwrap_or(path))
+            })
+            .collect()
+    }
 });
 
 impl SettingsPane {
@@ -1518,7 +1597,13 @@ impl SettingsPane {
                                 .px(px(9.))
                                 .flex()
                                 .items_center()
-                                .child(text("Reset", 13., 18., 430., t.text_tertiary))
+                                .child(text(
+                                    crate::ja::tr("Reset"),
+                                    13.,
+                                    18.,
+                                    430.,
+                                    t.text_tertiary,
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.page.update(cx, |page, cx| {
                                         page.set(PROJECTLESS_ROOT, Value::Null, cx)
@@ -1532,7 +1617,13 @@ impl SettingsPane {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(text("Off", 13., 18.571_428, 430., t.text_secondary))
+            .child(text(
+                crate::ja::tr("Off"),
+                13.,
+                18.571_428,
+                430.,
+                t.text_secondary,
+            ))
             .child(
                 div()
                     .size(px(28.))
@@ -1997,7 +2088,7 @@ impl Render for SettingsPane {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(text(title, 14., 21., 500., t.text))
+                        .child(text(crate::ja::label(title), 14., 21., 500., t.text))
                         .when_some(
                             if title == "Layout" {
                                 reset.take()
@@ -2049,9 +2140,21 @@ impl Render for SettingsPane {
                                         .flex_col()
                                         .justify_center()
                                         .gap(px(4.))
-                                        .child(text(section, 28., 33.6, 500., t.text))
+                                        .child(text(
+                                            crate::ja::label(section),
+                                            28.,
+                                            33.6,
+                                            500.,
+                                            t.text,
+                                        ))
                                         .when_some(overview(section), |d, s| {
-                                            d.child(text(s, 14., 24., 430., t.text_secondary))
+                                            d.child(text(
+                                                crate::ja::tr(s),
+                                                14.,
+                                                24.,
+                                                430.,
+                                                t.text_secondary,
+                                            ))
                                         }),
                                 ),
                             ),
@@ -2117,7 +2220,7 @@ pub(crate) fn settings_row(
 ) -> Div {
     settings_row_content(
         title,
-        detail.map(|value| description(value, t).into_any_element()),
+        detail.map(|value| description(crate::ja::tr(value), t).into_any_element()),
         control,
         t,
     )
@@ -2145,7 +2248,7 @@ pub(crate) fn settings_row_content(
                 .flex_col()
                 .gap(px(4.))
                 .py(px(2.))
-                .child(text(title, 13., 18.571_428, 500., t.text))
+                .child(text(crate::ja::label(title), 13., 18.571_428, 500., t.text))
                 .children(detail),
         )
         .child(
@@ -2337,7 +2440,7 @@ pub(crate) fn button(
         .items_center()
         .relative()
         .child(on_card(12.5, Squircle, fill, border))
-        .child(text(label, 13., 18., 430., t.text))
+        .child(text(crate::ja::label(label), 13., 18., 430., t.text))
 }
 /// Dropdown trigger: value (with an optional leading app icon) at `weight`, and a chevron.
 pub(crate) fn select(
@@ -2413,7 +2516,13 @@ pub(crate) fn select_with(
                 .items_center()
                 .gap(px(6.))
                 .children(leading)
-                .child(text(label, style.size, style.line_height, weight, t.text)),
+                .child(text(
+                    crate::ja::label(label),
+                    style.size,
+                    style.line_height,
+                    weight,
+                    t.text,
+                )),
         )
         .child(icon("chevron-down", 14., t.text_tertiary))
 }

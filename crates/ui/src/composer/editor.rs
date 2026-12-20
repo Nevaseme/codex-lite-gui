@@ -517,13 +517,28 @@ impl Composer {
             items.push(Item::separator("separator"));
         }
         for (id, label, keys, enabled) in [
-            ("cut", "Cut", "⌘X", has),
-            ("copy", "Copy", "⌘C", has),
-            ("paste", "Paste", "⌘V", true),
+            (
+                "cut",
+                "Cut",
+                if cfg!(windows) { "Ctrl+X" } else { "⌘X" },
+                has,
+            ),
+            (
+                "copy",
+                "Copy",
+                if cfg!(windows) { "Ctrl+C" } else { "⌘C" },
+                has,
+            ),
+            (
+                "paste",
+                "Paste",
+                if cfg!(windows) { "Ctrl+V" } else { "⌘V" },
+                true,
+            ),
         ] {
             items.push(Item {
                 accelerator: Some(keys.into()),
-                ..Item::new(id, label, enabled)
+                ..Item::new(id, crate::ja::tr(label), enabled)
             });
         }
         self.context_menu = Some(ContextMenu::open(items, selection, e.position, window, cx));
@@ -1074,8 +1089,8 @@ pub(super) fn shape(
     let (s, color) = if composer.content.is_empty() {
         // The placeholder is one line that `text-overflow: ellipsis` cuts.
         let fitted = match width {
-            Some(width) => ellipsize(window, &composer.placeholder, size, style.font(), width),
-            None => composer.placeholder.to_string(),
+            Some(width) => ellipsize(window, composer.placeholder(), size, style.font(), width),
+            None => composer.placeholder().to_string(),
         };
         (fitted, placeholder)
     } else {

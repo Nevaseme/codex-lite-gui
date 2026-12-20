@@ -69,7 +69,7 @@ pub fn connect(cwd: &std::path::Path) -> anyhow::Result<(Bridge, async_channel::
 }
 const ICON: u32 = 0xCEA;
 const CALLBACK: u32 = WM_APP + 219;
-fn hwnd(window: &Window) -> Option<HWND> {
+pub(crate) fn hwnd(window: &Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),
         _ => None,
@@ -206,5 +206,22 @@ pub fn close(window: &Window, cx: &App) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// TrackPopupMenu owns this temporary menu only until it returns. Never use WM_COMMAND:
+/// the chosen action is dispatched back into the original focused GPUI window.
+pub(crate) fn choose_menu(h: HWND, items: &[&str]) -> Option<usize> {
+    unsafe {
+        let mut pos = std::mem::zeroed();
+        if GetCursorPos(&mut pos) == 0 { return None; }
+        let menu = CreatePopupMenu();
+        if menu.is_null() { return None; }
+        for (i, label) in items.iter().enumerate() {
+            AppendMenuW(menu, MF_STRING, i + 1, wide(label).as_ptr());
+        }
+        let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pos.x, pos.y, 0, h, std::ptr::null());
+        DestroyMenu(menu);
+        (id as usize).checked_sub(1)
     }
 }

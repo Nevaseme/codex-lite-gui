@@ -230,21 +230,23 @@ pub fn init(cx: &mut App) {
         "Codex",
     );
     cx.bind_keys([
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-x", Cut, None),
-        KeyBinding::new("cmd-c", Copy, None),
-        KeyBinding::new("cmd-v", Paste, None),
-        KeyBinding::new("cmd-a", SelectAll, None),
-        KeyBinding::new("cmd-g", FindNext, None),
-        KeyBinding::new("cmd-shift-g", FindPrevious, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("cmd-k", OpenCommandMenu, None),
-        KeyBinding::new("cmd-shift-p", OpenCommandMenu, None),
-        KeyBinding::new("alt-cmd-b", ToggleChangesPanel, None),
-        KeyBinding::new("cmd-shift-a", ArchiveChat, None),
-        KeyBinding::new("alt-cmd-shift-l", ExportLogs, None),
+        #[cfg(not(windows))]
+        KeyBinding::new("secondary-h", Hide, None),
+        #[cfg(not(windows))]
+        KeyBinding::new("alt-secondary-h", HideOthers, None),
+        KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new("secondary-x", Cut, None),
+        KeyBinding::new("secondary-c", Copy, None),
+        KeyBinding::new("secondary-v", Paste, None),
+        KeyBinding::new("secondary-a", SelectAll, None),
+        KeyBinding::new("secondary-g", FindNext, None),
+        KeyBinding::new("secondary-shift-g", FindPrevious, None),
+        KeyBinding::new("secondary-m", Minimize, None),
+        KeyBinding::new("secondary-k", OpenCommandMenu, None),
+        KeyBinding::new("secondary-shift-p", OpenCommandMenu, None),
+        KeyBinding::new("alt-secondary-b", ToggleChangesPanel, None),
+        KeyBinding::new("secondary-shift-a", ArchiveChat, None),
+        KeyBinding::new("alt-secondary-shift-l", ExportLogs, None),
     ]);
     ui::composer::bind_keys(cx);
     features::init(cx);
@@ -8583,8 +8585,17 @@ impl Root {
                     self.reset_sidebar_layout(cx);
                     self.read_account(None, cx);
                 }
-                "mcpServer/startupStatus/updated" | "mcpServer/oauthLogin/completed"
-                    if self.ready && !self.signed_out() =>
+                // These notifications are per server, per thread. On Windows
+                // the unscoped sidebar query can itself start another set of
+                // MCP processes. Read the global catalog on account, host and
+                // OAuth changes, never on each startup progress notification.
+                #[cfg(windows)]
+                "mcpServer/startupStatus/updated" => {}
+                #[cfg(not(windows))]
+                "mcpServer/startupStatus/updated" if self.ready && !self.signed_out() => {
+                    self.load_destinations(cx);
+                }
+                "mcpServer/oauthLogin/completed" if self.ready && !self.signed_out() =>
                 {
                     self.load_destinations(cx);
                 }

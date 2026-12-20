@@ -530,7 +530,7 @@ fn retry(action: Action, fetching: bool, t: &Theme) -> AnyElement {
     button("Retry", t.text_alpha_5, None, t)
         .id(SharedString::from(format!("retry-{action:?}")))
         .role(gpui::Role::Button)
-        .aria_label("Retry")
+        .aria_label(crate::ja::tr("Retry"))
         .aria_disabled(fetching)
         .when(fetching, |d| d.opacity(0.5))
         .on_click(move |_, _, cx| {

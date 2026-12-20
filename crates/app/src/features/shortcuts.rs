@@ -93,11 +93,11 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousRecentChat, None),
         KeyBinding::new("ctrl-shift-g", OpenChangesPanel, None),
         KeyBinding::new("ctrl-`", OpenBackgroundTerminal, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-shift-=", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-0", ActualSize, None),
+        KeyBinding::new("secondary-+", ZoomIn, None),
+        KeyBinding::new("secondary-=", ZoomIn, None),
+        KeyBinding::new("secondary-shift-=", ZoomIn, None),
+        KeyBinding::new("secondary--", ZoomOut, None),
+        KeyBinding::new("secondary-0", ActualSize, None),
     ]);
 }
 

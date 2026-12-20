@@ -8,6 +8,13 @@ use gpui::{
 use std::path::PathBuf;
 
 fn main() {
+    // GPUI's topmost DirectComposition visual occludes child HWNDs, including
+    // WebView2. Use the DirectX HWND swap chain for this process instead.
+    #[cfg(windows)]
+    if std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none() {
+        // SAFETY: first operation in main, before GPUI or any worker starts.
+        unsafe { std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1") };
+    }
     std::panic::set_hook(Box::new(|info| {
         app::crash::save(&app::crash::report(info));
         eprintln!("{info}");
@@ -183,6 +190,8 @@ fn main() {
                         .find(|argument| app::deep_link::parse(argument).is_some())
                     {
                         app::deep_link::open(url, cx);
+                    } else if let Some(url) = arguments.iter().rev().find_map(|arg| web_url(arg)) {
+                        open_browser_url(url, cx);
                     } else if !arguments
                         .iter()
                         .rev()
@@ -216,7 +225,9 @@ fn main() {
 
 fn web_url(value: &str) -> Option<url::Url> {
     let url = url::Url::parse(value).ok()?;
-    matches!(url.scheme(), "http" | "https").then_some(url)
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host() && url.username().is_empty() && url.password().is_none())
+        .then_some(url)
 }
 
 fn open_browser_url(url: url::Url, cx: &mut App) {
@@ -295,6 +306,7 @@ mod tests {
 
     #[test]
     fn browser_links_accept_only_http_and_https() {
+        assert!(web_url("https://a:b@example.com").is_none());
         assert_eq!(
             web_url("https://example.com/path?q=1")
                 .as_ref()

@@ -341,8 +341,11 @@ impl HomeMain {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(text(title, 14., 20., 500., t.text))
-                    .child(text(body, 13., 18., 400., t.text_tertiary)),
+                    .child(text(crate::ja::tr(title), 14., 20., 500., t.text))
+                    .child(
+                        text(crate::ja::tr(body), 13., 18., 400., t.text_tertiary)
+                            .whitespace_normal(),
+                    ),
             )
             .child(
                 focus::ring(
@@ -360,7 +363,13 @@ impl HomeMain {
                 .items_center()
                 .rounded_full()
                 .bg(t.composer_primary)
-                .child(text(cta, 13., 18., 400., t.text_composer_primary))
+                .child(text(
+                    crate::ja::tr(cta),
+                    13.,
+                    18.,
+                    400.,
+                    t.text_composer_primary,
+                ))
                 .on_click(move |_, window, cx| match banner {
                     Some(HomeBanner::RateLimitReset) => {
                         window.dispatch_action(Box::new(SeeResets), cx)
@@ -488,7 +497,13 @@ impl HomeMain {
         let elevated_focus = focus::handle("home-windows-sandbox-elevated", 0, window, cx);
         let unelevated_focus = focus::handle("home-windows-sandbox-unelevated", 0, window, cx);
         let actions = if self.windows_sandbox_setup_pending {
-            div().child(text("Setting up…", 13., 18., 400., t.text_tertiary))
+            div().child(text(
+                crate::ja::tr("Setting up…"),
+                13.,
+                18.,
+                400.,
+                t.text_tertiary,
+            ))
         } else {
             div().flex().gap(px(8.)).children([
                 focus::ring(
@@ -507,7 +522,7 @@ impl HomeMain {
                 .rounded_full()
                 .bg(t.composer_primary)
                 .child(text(
-                    "Run as administrator",
+                    crate::ja::tr("Run as administrator"),
                     13.,
                     18.,
                     400.,
@@ -531,7 +546,13 @@ impl HomeMain {
                 .items_center()
                 .rounded_full()
                 .bg(t.text_alpha_5)
-                .child(text("Without administrator", 13., 18., 400., t.text))
+                .child(text(
+                    crate::ja::tr("Without administrator"),
+                    13.,
+                    18.,
+                    400.,
+                    t.text,
+                ))
                 .on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(SetupWindowsSandboxUnelevated), cx)
                 }),
@@ -551,9 +572,15 @@ impl HomeMain {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(text("Set up Windows sandbox", 14., 20., 500., t.text))
                     .child(text(
-                        "Choose how to configure the protected environment",
+                        crate::ja::tr("Set up Windows sandbox"),
+                        14.,
+                        20.,
+                        500.,
+                        t.text,
+                    ))
+                    .child(text(
+                        crate::ja::tr("Choose how to configure the protected environment"),
                         13.,
                         18.,
                         400.,
@@ -615,7 +642,7 @@ fn chip(
     .when(id == "choose-project", |chip| {
         chip.role(gpui::Role::Button)
             .font_features(PROJECT_TOOLTIP_FEATURES.clone())
-            .aria_label("Choose project")
+            .aria_label(crate::ja::tr("Choose project"))
     })
     .child(
         pill(id, t)
@@ -805,7 +832,7 @@ fn project_menu(
     })
     .id("project-menu")
     .role(gpui::Role::Menu)
-    .aria_label("Choose project")
+    .aria_label(crate::ja::tr("Choose project"))
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     // Enter is the field's `Submit` binding, which would blur it. Without a highlighted item it
     // does nothing, as the original's `preventDefault` does.
@@ -1135,7 +1162,7 @@ fn location_menu(
         })
         .id("remote-computers-menu")
         .role(gpui::Role::Menu)
-        .aria_label("Remote")
+        .aria_label(crate::ja::tr("Remote"))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     });
     // Opens upward from the chip: the bar sits at the bottom of the window. A full-window
@@ -1497,8 +1524,12 @@ fn utility_bar(
                                             .unwrap_or_else(|| {
                                                 match mode {
                                                     super::hotkey::Mode::Worktree => "New worktree",
-                                                    super::hotkey::Mode::Cloud => "Cloud",
-                                                    super::hotkey::Mode::Local => "This computer",
+                                                    super::hotkey::Mode::Cloud => {
+                                                        crate::ja::tr("Cloud")
+                                                    }
+                                                    super::hotkey::Mode::Local => {
+                                                        crate::ja::tr("This computer")
+                                                    }
                                                 }
                                                 .into()
                                             })
@@ -1609,7 +1640,11 @@ fn utility_bar(
                                         compact,
                                         t.text_tertiary,
                                         "Select a project to run your chat in",
-                                        Some("⌥⇧⌘O"),
+                                        Some(if cfg!(windows) {
+                                            "Ctrl+Alt+Shift+O"
+                                        } else {
+                                            "⌥⇧⌘O"
+                                        }),
                                         t,
                                         &project_focus,
                                         cx,
@@ -1655,7 +1690,7 @@ fn project_chip(
     let chip = chip(
         "choose-project",
         "folder",
-        project.unwrap_or_else(|| "Choose project".into()),
+        project.unwrap_or_else(|| crate::ja::tr("Choose project").into()),
         fg,
         compact,
         t,
@@ -1769,11 +1804,9 @@ impl Render for HomeMain {
         let owner = cx.entity();
         // `ZLt`: the Chat and Work homes show only the `heading-xl` headline.
         let hero = if let Some(headline) = self.headline {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(text(headline, 28., 33.6, 400., t.text).line_height(relative(1.2)))
+            div().flex().flex_col().items_center().child(
+                text(crate::ja::tr(headline), 28., 33.6, 400., t.text).line_height(relative(1.2)),
+            )
         } else {
             div()
                 .flex()
@@ -1788,7 +1821,7 @@ impl Render for HomeMain {
                         .when(self.project.is_some(), |title| {
                             focus::ring(title, &hero_focus, px(4.), px(2.), cx)
                                 .role(gpui::Role::Button)
-                                .aria_label("Choose project")
+                                .aria_label(crate::ja::tr("Choose project"))
                                 .on_key_down(open_folder_key)
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(OpenFolder), cx)
@@ -1797,8 +1830,14 @@ impl Render for HomeMain {
                         .child(
                             text(
                                 self.project.as_ref().map_or_else(
-                                    || "What should we build?".to_owned(),
-                                    |project| format!("What should we build in {project}?"),
+                                    || crate::ja::tr("What should we build?").to_owned(),
+                                    |project| {
+                                        if crate::ja::enabled() {
+                                            format!("{project} で何を作りましょうか？")
+                                        } else {
+                                            format!("What should we build in {project}?")
+                                        }
+                                    },
                                 ),
                                 28.,
                                 33.6,

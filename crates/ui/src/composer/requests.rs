@@ -1453,7 +1453,11 @@ impl Composer {
                             .child(text(
                                 if form_submit {
                                     if cfg!(target_os = "macos") {
-                                        "⌘⏎"
+                                        if cfg!(windows) {
+                                            "Ctrl+Enter"
+                                        } else {
+                                            "⌘⏎"
+                                        }
                                     } else {
                                         "Ctrl+⏎"
                                     }

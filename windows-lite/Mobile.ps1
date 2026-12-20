@@ -1,6 +1,6 @@
 # With no arguments, list device names and Tailscale IPs only. Opt in with -Phone and -Folder.
 [CmdletBinding()]
-param([string]$Phone,[string]$Folder,[switch]$Off)
+param([string]$Phone,[string]$Folder,[string]$WatchThread,[switch]$Off)
 $ErrorActionPreference='Stop'
 $program=Join-Path $PSScriptRoot 'codex-session.exe'
 if(!(Test-Path -LiteralPath $program)){$program=Join-Path $PSScriptRoot 'target\release\codex-session.exe'}
@@ -21,7 +21,12 @@ $login=$network.User.([string]$network.Self.UserID).LoginName
 if(!$login -or !$dns.EndsWith('.ts.net')){throw 'Tailscale user and DNS name required.'}
 $status=tailscale serve status --json | ConvertFrom-Json
 if($LASTEXITCODE -ne 0 -or $status.Web -or $status.TCP -or $status.AllowFunnel){throw 'Existing Serve configuration detected. No change was made.'}
-$details=& $program mobile $dns $login $Phone $path | ConvertFrom-Json
+if($PSBoundParameters.ContainsKey('WatchThread')){
+    if($WatchThread -notmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'){throw 'Choose a single thread id.'}
+    $details=& $program watch $dns $login $Phone $path $WatchThread | ConvertFrom-Json
+}else{
+    $details=& $program mobile $dns $login $Phone $path | ConvertFrom-Json
+}
 if(!$details.port -or !$details.key){throw 'Open Codex Lite GUI first and check the device and folder.'}
 try{
     Write-Host "https://$dns/"

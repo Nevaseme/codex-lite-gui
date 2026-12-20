@@ -220,6 +220,13 @@ impl Root {
         {
             self.load_import_policy(cx);
         }
+        // A config or account update can rebuild the page during cold startup.
+        // Keep the current section unless an explicit navigation selected a new one.
+        if self.state.route == Route::Settings && self.settings_section.is_none()
+            && let Some(page) = &self.settings_page
+        {
+            self.settings_section = Some(page.read(cx).current_section());
+        }
         self.settings_page = None;
         self.suggestion_load = None;
         self.oauth.leave_page();

@@ -10,7 +10,8 @@ use std::{
 };
 pub type Shared = Arc<Mutex<Hub>>;
 // Bound both the number and the combined size of queued frames per connection.
-// A single large history reply can pass an empty queue. Never block another client.
+// One exceptional reply (e.g. a 34 MB plug-in catalog) may be in transit
+// alongside the ordinary budget. A slow client never stalls other clients.
 use std::sync::atomic::{AtomicUsize, Ordering};
 const QUEUE_BYTES: usize = 8 * 1024 * 1024;
 type Out = SyncSender<Packet>;
@@ -43,20 +44,29 @@ struct Envelope<'a> {
 struct Peer {
     tx: Out,
     queued: Arc<AtomicUsize>,
+    oversized: Arc<AtomicUsize>,
     init: Value,
     live: bool,
 }
 impl Peer {
     fn queue(&self, data: Arc<String>) -> bool {
-        let n = self.queued.load(Ordering::Relaxed);
-        if n != 0 && n.saturating_add(data.len()) > QUEUE_BYTES {
+        let large = data.len() > QUEUE_BYTES;
+        let budget = if large { &self.oversized } else { &self.queued };
+        // Hub serializes producers. Packet::drop returns the reservation even
+        // on a failed try_send, a disconnected receiver or an I/O failure.
+        let used = budget.load(Ordering::Relaxed);
+        if used != 0 && (large || used.saturating_add(data.len()) > QUEUE_BYTES) {
+            eprintln!("client output queue full: {used} + {} bytes", data.len());
             return false;
         }
-        self.queued.fetch_add(data.len(), Ordering::Relaxed);
+        if large && std::env::var_os("CODEX_LITE_TRACE_METHODS").is_some() {
+            eprintln!("oversized response: {} bytes", data.len());
+        }
+        budget.fetch_add(data.len(), Ordering::Relaxed);
         self.tx
             .try_send(Packet {
                 data,
-                queued: self.queued.clone(),
+                queued: budget.clone(),
             })
             .is_ok()
     }
@@ -105,6 +115,7 @@ impl Hub {
         let p = Peer {
             tx,
             queued: Arc::default(),
+            oversized: Arc::default(),
             init,
             live: false,
         };
@@ -141,13 +152,14 @@ impl Hub {
         let data = frame(v);
         self.peers.retain(|_, p| !p.live || p.queue(data.clone()));
     }
-    pub fn line(&mut self, line: &str) {
+    pub fn line(&mut self, line: impl Into<String>) {
+        let mut line = line.into();
         // Avoid materializing a second tree of strings for large history, skills
         // and tool inventories. Forward the original JSON, rewriting only its ID.
-        if let Ok(envelope) = serde_json::from_str::<Envelope>(line) {
+        if let Ok(envelope) = serde_json::from_str::<Envelope>(&line) {
             if envelope.method.is_none()
-                && let (Some(id), Some(raw)) = (envelope.id, envelope.result)
-                && let Ok(id) = id.get().parse::<u64>()
+                && let (Some(id_token), Some(raw)) = (envelope.id, envelope.result)
+                && let Ok(id) = id_token.get().parse::<u64>()
                 && id != 0
             {
                 if self.finish_warmup(id) {
@@ -166,9 +178,16 @@ impl Hub {
                     let Some(peer) = self.peers.get(&call.peer) else {
                         return;
                     };
-                    let data =
-                        Arc::new(format!("{{\"id\":{},\"result\":{}}}\n", call.id, raw.get()));
-                    if !peer.queue(data) {
+                    // The borrowed RawValue points into this exact String. Replace
+                    // the outer ID only, keeping the large result buffer in place.
+                    let token = id_token.get();
+                    let start = token.as_ptr() as usize - line.as_ptr() as usize;
+                    let span = start..start + token.len();
+                    let new_id = call.id.to_string();
+                    line.reserve_exact((new_id.len() + 1).saturating_sub(span.len()));
+                    line.replace_range(span, &new_id);
+                    line.push('\n');
+                    if !peer.queue(Arc::new(line)) {
                         self.peers.remove(&call.peer);
                     }
                 }
@@ -186,13 +205,14 @@ impl Hub {
                 )
             {
                 if self.peers.values().any(|p| p.live) {
-                    let data = Arc::new(format!("{line}\n"));
+                    line.push('\n');
+                    let data = Arc::new(line);
                     self.peers.retain(|_, p| !p.live || p.queue(data.clone()));
                 }
                 return;
             }
         }
-        if let Ok(v) = serde_json::from_str(line) {
+        if let Ok(v) = serde_json::from_str(&line) {
             self.incoming(v)
         }
     }
@@ -434,6 +454,7 @@ mod tests {
         let p = Peer {
             tx,
             queued: Arc::default(),
+            oversized: Arc::default(),
             init: json!(1),
             live: true,
         };
@@ -441,6 +462,45 @@ mod tests {
         assert!(!p.queue(Arc::new("y".into())));
         drop(rx.recv().unwrap());
         assert!(p.queue(Arc::new("z".into())));
+    }
+    #[test]
+    fn normal_responses_do_not_disconnect_a_client_during_a_large_catalog() {
+        let (tx, rx) = sync_channel(4);
+        let p = Peer {
+            tx,
+            queued: Arc::default(),
+            oversized: Arc::default(),
+            init: json!(1),
+            live: true,
+        };
+        let large = Arc::new("x".repeat(QUEUE_BYTES + 1));
+        assert!(p.queue(Arc::new("before".into())));
+        assert!(p.queue(large.clone()));
+        assert!(p.queue(Arc::new("after".into())));
+        assert!(!p.queue(large.clone()));
+        assert_eq!(&*rx.recv().unwrap(), "before");
+        drop(rx.recv().unwrap());
+        assert_eq!(&*rx.recv().unwrap(), "after");
+        assert!(p.queue(large));
+        drop(rx);
+        assert_eq!(p.oversized.load(Ordering::Relaxed), 0);
+        assert_eq!(p.queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn only_the_outer_id_changes_in_an_owned_result() {
+        let (mut hub, rx) = server();
+        let peer = client(&mut hub, 1);
+        let id = "日本語のIDを含むテスト";
+        hub.request(1, json!({"id":id,"method":"thread/read"}));
+        let original = rx.recv().unwrap()["id"].clone();
+        hub.line(format!(
+            r#"{{"result":{{"id":{original}}},"id":{original}}}"#
+        ));
+        let packet = peer.recv().unwrap();
+        let data: Value = serde_json::from_str(&packet).unwrap();
+        assert_eq!(data["result"]["id"], original);
+        assert_eq!(data["id"], id);
     }
     #[test]
     fn reconnect_and_single_decision() {

@@ -116,7 +116,14 @@ pub(super) fn sync(cx: &mut Context<Root>) {
         state.generation = state.generation.wrapping_add(1);
         state.pending = false;
         state.active_setup = None;
-        state.gates.slingshot = native.slingshot_enabled;
+        state.pairing = None;
+        state.pairing_error = None;
+        state.pairing_connected = false;
+        // The macOS locked-computer helper is independent of the CLI's
+        // remote-control transport. Windows only exposes controls after
+        // a successful capability read, subject to the account gates.
+        state.gates.slingshot =
+            native.slingshot_enabled || (cfg!(windows) && state.status.is_some());
         state.gates.available = native.remote_control_available;
         state.gates.access_required = native.remote_control_access_required;
     });
@@ -506,7 +513,10 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
     let worker_action = action.clone();
     let host = root.host.clone();
     let mobile_only = root.mobile_page.is_some();
-    let read_control = mobile_only || cx.global::<ConnectionsState>().gates.remote_control();
+    let gates = &cx.global::<ConnectionsState>().gates;
+    let local_windows = cfg!(windows) && root.host_id() == "local" && !bridge.is_acp();
+    let allowed = gates.available != Some(false) && !gates.access_required;
+    let read_control = allowed && (mobile_only || gates.remote_control() || local_windows);
     let read_devices = !mobile_only
         && read_control
         && cx.global::<ConnectionsState>().requested_tab == view::Tab::Devices;
@@ -516,6 +526,17 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
         let bridge = worker_bridge;
         let action = worker_action;
         let result: Result<Update> = async {
+            if cfg!(windows)
+                && matches!(
+                    action,
+                    Action::SetEnabled(true) | Action::RefreshPairing | Action::StartPairing
+                )
+            {
+                ensure!(
+                    local_windows && allowed,
+                    "Remote control unavailable for this environment"
+                );
+            }
             match &action {
                 Action::Refresh => {
                     let (rows, wsl_error) = if mobile_only {
@@ -554,8 +575,16 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
                             } else {
                                 "remoteControl/disable"
                             };
-                            let mut status: RemoteStatus =
-                                bridge.request(method, json!({})).await?;
+                            let mut status: RemoteStatus = bridge
+                                .request(
+                                    method,
+                                    if local_windows {
+                                        json!({"ephemeral": true})
+                                    } else {
+                                        json!({})
+                                    },
+                                )
+                                .await?;
                             while *enabled && status.status == Status::Connecting {
                                 if let Event::Notification { method, params } = events
                                     .recv()
@@ -732,6 +761,7 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
                 Ok(update) => {
                     let mut start_poll = None;
                     let mut start_pairing = false;
+                    let mut cx_refresh = false;
                     let mut mobile_step = None;
                     let mut connect_saved = Vec::new();
                     let current_mobile = mobile_page(root, cx);
@@ -763,6 +793,9 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
                             if let Some(remote) = snapshot.remote {
                                 match remote {
                                     Ok((status, clients)) => {
+                                        if local_windows {
+                                            state.gates.slingshot = true;
+                                        }
                                         if entering_mobile && status.status == Status::Connected {
                                             mobile_step = Some(if clients.is_empty() {
                                                 mobile::SetupStep::Waiting
@@ -788,9 +821,16 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
                             let enabled = status.status == Status::Connected;
                             state.status = Some(status);
                             state.pairing = None;
+                            if !enabled {
+                                state.clients = None;
+                            }
                             start_pairing = enabled
                                 && current_mobile.is_some()
-                                && state.clients.as_ref().is_none_or(Vec::is_empty);
+                                && (local_windows
+                                    || state.clients.as_ref().is_none_or(Vec::is_empty));
+                            if enabled && local_windows && current_mobile.is_none() {
+                                cx_refresh = true;
+                            }
                         }
                         Update::Pairing(pairing, before) => {
                             state.pairing = Some(pairing.clone());
@@ -837,6 +877,9 @@ fn handle(root: &mut Root, runtime: Arc<Runtime>, action: Action, cx: &mut Conte
                         && let Some(page) = &current_mobile
                     {
                         page.update(cx, |page, cx| page.set_step(step, cx));
+                    }
+                    if cx_refresh {
+                        cx.defer(|cx| view::dispatch(Action::Refresh, cx));
                     }
                     if start_pairing {
                         if mobile_step.is_none()
@@ -932,7 +975,7 @@ fn poll_pairing(
             }).unwrap_or(false);
             if !active { return; }
             if chrono::Utc::now().timestamp() >= pairing.expires_at {
-                weak.update(cx, |_, cx| cx.update_global::<ConnectionsState, _>(|state, _| state.pairing_error = Some("Pairing code expired".into()))).ok();
+                weak.update(cx, |_, cx| cx.update_global::<ConnectionsState, _>(|state, _| { state.pairing = None; state.pairing_error = Some(ui::ja::tr("Pairing code expired").into()); })).ok();
                 return;
             }
             let result: Result<Option<Vec<Client>>> = async {
@@ -949,7 +992,7 @@ fn poll_pairing(
             let stop = weak.update(cx, |root, cx| match result {
                 Ok(None) => false,
                 Ok(Some(clients)) => {
-                    cx.update_global::<ConnectionsState, _>(|state, _| { state.clients = Some(clients); state.pairing_connected = true; state.setup_complete = true; });
+                    cx.update_global::<ConnectionsState, _>(|state, _| { state.clients = Some(clients); state.pairing_connected = true; state.pairing = None; state.setup_complete = true; });
                     if let Some(page) = mobile_page(root, cx) { page.update(cx, |page, cx| page.set_step(mobile::SetupStep::Connected, cx)); }
                     true
                 }

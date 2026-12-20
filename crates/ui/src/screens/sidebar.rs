@@ -211,7 +211,13 @@ impl Render for ArchivedChats {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(text("Archived chats", 24., 28.8, 500., t.text));
+            .child(text(
+                crate::ja::tr("Archived chats"),
+                24.,
+                28.8,
+                500.,
+                t.text,
+            ));
         content = match &self.threads {
             None => content.child(text(
                 "Loading archived chats…",
@@ -1715,18 +1721,25 @@ impl Render for HomeSidebar {
                 }
                 ListState::Ready => self.project_rows(window, cx),
             };
-            let projects = section(0, "Projects".into(), project_rows, window, cx);
+            let projects = section(
+                0,
+                crate::ja::tr("Projects").into(),
+                project_rows,
+                window,
+                cx,
+            );
             // 26.1120 heads the chats section `Archived` while it lists the archived chats.
             let heading = if self.archived.is_some() {
                 "Archived"
             } else {
                 "Recents"
             };
-            let recents = section(1, heading.into(), recents, window, cx);
-            let pinned = pinned.map(|rows| section(2, "Pinned".into(), rows, window, cx));
+            let recents = section(1, crate::ja::tr(heading).into(), recents, window, cx);
+            let pinned =
+                pinned.map(|rows| section(2, crate::ja::tr("Pinned").into(), rows, window, cx));
             let cloud = (!self.cloud_tasks.is_empty()).then(|| {
                 let rows = self.cloud_rows(window, cx);
-                section(3, "Cloud".into(), rows, window, cx)
+                section(3, crate::ja::tr("Cloud").into(), rows, window, cx)
             });
             div()
                 .flex()
@@ -1812,12 +1825,18 @@ fn load_error<A: Action + Default>(
             div()
                 .id(id)
                 .role(gpui::Role::Button)
-                .aria_label("Retry")
+                .aria_label(crate::ja::tr("Retry"))
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(6.))
                 .bg(cx.theme().ghost_hover)
-                .child(text("Retry", 12., 18., 430., cx.theme().text_default_nav))
+                .child(text(
+                    crate::ja::tr("Retry"),
+                    12.,
+                    18.,
+                    430.,
+                    cx.theme().text_default_nav,
+                ))
                 .on_click(crate::dispatch::<A>),
             &retry,
             px(6.),
@@ -2194,7 +2213,14 @@ impl Item {
     }
 
     fn score(&self, pattern: &MatchPattern) -> Option<(u8, i32)> {
-        let title = pattern.score(&self.search_value);
+        let mut title = pattern.score(&self.search_value);
+        if self.thread.is_none()
+            && self.url.is_none()
+            && self.file.is_none()
+            && crate::ja::enabled()
+        {
+            title = title.max(pattern.score(crate::ja::tr(&self.label)));
+        }
         if self.is_chat() {
             if title > 0 {
                 return Some((0, title));
@@ -2910,7 +2936,7 @@ const COMMANDS: &[Command] = &[
         Some("sidebar-cmd-new-chat"),
         "New chat",
         "Start a new chat",
-        "⌘N",
+        if cfg!(windows) { "Ctrl+N" } else { "⌘N" },
         false,
     ),
     (
@@ -2918,7 +2944,7 @@ const COMMANDS: &[Command] = &[
         Some("sidebar-cmd-folder"),
         "Open folder",
         "Add a local project to ChatGPT",
-        "⌘O",
+        if cfg!(windows) { "Ctrl+O" } else { "⌘O" },
         false,
     ),
     (
@@ -2926,7 +2952,7 @@ const COMMANDS: &[Command] = &[
         Some("search"),
         "Search files",
         "",
-        "⌘P",
+        if cfg!(windows) { "Ctrl+P" } else { "⌘P" },
         true,
     ),
     (
@@ -2934,7 +2960,11 @@ const COMMANDS: &[Command] = &[
         Some("sidebar-cmd-new-chat"),
         "New standalone chat",
         "Start a new chat outside of any project",
-        "⌥⌘O",
+        if cfg!(windows) {
+            "Ctrl+Alt+O"
+        } else {
+            "⌥⌘O"
+        },
         false,
     ),
     (
@@ -2950,7 +2980,11 @@ const COMMANDS: &[Command] = &[
         Some("sidebar-archive"),
         "Archive chat",
         "Archive the current chat",
-        "⇧⌘A",
+        if cfg!(windows) {
+            "Ctrl+Shift+A"
+        } else {
+            "⇧⌘A"
+        },
         false,
     ),
     (
@@ -2958,7 +2992,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Mark as unread",
         "Mark the current chat as unread",
-        "⇧⌘U",
+        if cfg!(windows) {
+            "Ctrl+Shift+U"
+        } else {
+            "⇧⌘U"
+        },
         true,
     ),
     (
@@ -2966,7 +3004,11 @@ const COMMANDS: &[Command] = &[
         Some("sidebar-pin"),
         "Toggle pin",
         "Pin or unpin the current chat",
-        "⌥⌘P",
+        if cfg!(windows) {
+            "Ctrl+Alt+P"
+        } else {
+            "⌥⌘P"
+        },
         false,
     ),
     (
@@ -2974,7 +3016,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Open side chat",
         "Open the current chat in a side chat",
-        "⌥⌘S",
+        if cfg!(windows) {
+            "Ctrl+Alt+S"
+        } else {
+            "⌥⌘S"
+        },
         true,
     ),
     (
@@ -2990,7 +3036,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Toggle activity view",
         "Turn the sidebar activity view on or off",
-        "⌥⌘U",
+        if cfg!(windows) {
+            "Ctrl+Alt+U"
+        } else {
+            "⌥⌘U"
+        },
         false,
     ),
     (
@@ -3006,7 +3056,7 @@ const COMMANDS: &[Command] = &[
         None,
         "Open your dot",
         "Open your dot conversation",
-        "⌘.",
+        if cfg!(windows) { "Ctrl+." } else { "⌘." },
         false,
     ),
     (
@@ -3014,7 +3064,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Next chat needing attention",
         "Switch to the next chat awaiting input or with unread activity",
-        "⌥⌘A",
+        if cfg!(windows) {
+            "Ctrl+Alt+A"
+        } else {
+            "⌥⌘A"
+        },
         false,
     ),
     (
@@ -3022,7 +3076,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Previous chat",
         "Switch to the previous chat",
-        "⇧⌘[",
+        if cfg!(windows) {
+            "Ctrl+Shift+["
+        } else {
+            "⇧⌘["
+        },
         false,
     ),
     (
@@ -3030,7 +3088,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Next chat",
         "Switch to the next chat",
-        "⇧⌘]",
+        if cfg!(windows) {
+            "Ctrl+Shift+]"
+        } else {
+            "⇧⌘]"
+        },
         false,
     ),
     (
@@ -3038,7 +3100,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Go to recent chat 1",
         "Open the recently updated chat in this shortcut slot",
-        "⌥⌘1",
+        if cfg!(windows) {
+            "Ctrl+Alt+1"
+        } else {
+            "⌥⌘1"
+        },
         false,
     ),
     (
@@ -3046,7 +3112,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Go to recent chat 2",
         "Open the recently updated chat in this shortcut slot",
-        "⌥⌘2",
+        if cfg!(windows) {
+            "Ctrl+Alt+2"
+        } else {
+            "⌥⌘2"
+        },
         false,
     ),
     (
@@ -3054,7 +3124,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Go to recent chat 3",
         "Open the recently updated chat in this shortcut slot",
-        "⌥⌘3",
+        if cfg!(windows) {
+            "Ctrl+Alt+3"
+        } else {
+            "⌥⌘3"
+        },
         false,
     ),
     (
@@ -3062,7 +3136,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Go to recent chat 4",
         "Open the recently updated chat in this shortcut slot",
-        "⌥⌘4",
+        if cfg!(windows) {
+            "Ctrl+Alt+4"
+        } else {
+            "⌥⌘4"
+        },
         false,
     ),
     (
@@ -3070,7 +3148,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Go to recent chat 5",
         "Open the recently updated chat in this shortcut slot",
-        "⌥⌘5",
+        if cfg!(windows) {
+            "Ctrl+Alt+5"
+        } else {
+            "⌥⌘5"
+        },
         false,
     ),
     (
@@ -3078,7 +3160,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Go to recent chat 6",
         "Open the recently updated chat in this shortcut slot",
-        "⌥⌘6",
+        if cfg!(windows) {
+            "Ctrl+Alt+6"
+        } else {
+            "⌥⌘6"
+        },
         false,
     ),
     (
@@ -3110,7 +3196,7 @@ const COMMANDS: &[Command] = &[
         Some("search"),
         "Find",
         "Search the current chat",
-        "⌘F",
+        if cfg!(windows) { "Ctrl+F" } else { "⌘F" },
         false,
     ),
     (
@@ -3118,7 +3204,7 @@ const COMMANDS: &[Command] = &[
         Some("arrow-left"),
         "Back",
         "Go back in navigation history",
-        "⌘[",
+        if cfg!(windows) { "Ctrl+[" } else { "⌘[" },
         false,
     ),
     (
@@ -3126,7 +3212,7 @@ const COMMANDS: &[Command] = &[
         Some("arrow-left"),
         "Forward",
         "Go forward in navigation history",
-        "⌘]",
+        if cfg!(windows) { "Ctrl+]" } else { "⌘]" },
         false,
     ),
     (
@@ -3134,7 +3220,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Reopen closed tab",
         "Reopen the most recently closed tab",
-        "⇧⌘T",
+        if cfg!(windows) {
+            "Ctrl+Shift+T"
+        } else {
+            "⇧⌘T"
+        },
         false,
     ),
     (
@@ -3142,7 +3232,11 @@ const COMMANDS: &[Command] = &[
         Some("sidebar"),
         "Toggle sidebar",
         "Show or hide the sidebar",
-        "⇧⌘S",
+        if cfg!(windows) {
+            "Ctrl+Shift+S"
+        } else {
+            "⇧⌘S"
+        },
         false,
     ),
     (
@@ -3150,7 +3244,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Toggle navigation panel",
         "Show or hide a page's navigation, or the code viewer's file tree",
-        "⇧⌘E",
+        if cfg!(windows) {
+            "Ctrl+Shift+E"
+        } else {
+            "⇧⌘E"
+        },
         false,
     ),
     (
@@ -3158,7 +3256,7 @@ const COMMANDS: &[Command] = &[
         None,
         "Toggle bottom panel",
         "Show or hide the bottom panel",
-        "⌘J",
+        if cfg!(windows) { "Ctrl+J" } else { "⌘J" },
         false,
     ),
     (
@@ -3174,7 +3272,7 @@ const COMMANDS: &[Command] = &[
         None,
         "Open terminal",
         "Open the terminal panel",
-        "⌃`",
+        if cfg!(windows) { "Ctrl+`" } else { "⌃`" },
         false,
     ),
     (
@@ -3182,7 +3280,7 @@ const COMMANDS: &[Command] = &[
         None,
         "Open browser tab",
         "Open a new browser tab",
-        "⌘T",
+        if cfg!(windows) { "Ctrl+T" } else { "⌘T" },
         false,
     ),
     (
@@ -3190,7 +3288,11 @@ const COMMANDS: &[Command] = &[
         None,
         "New tab in full view",
         "Enter or exit full view",
-        "⇧⌘F",
+        if cfg!(windows) {
+            "Ctrl+Shift+F"
+        } else {
+            "⇧⌘F"
+        },
         false,
     ),
     (
@@ -3198,7 +3300,11 @@ const COMMANDS: &[Command] = &[
         Some("sidebar"),
         "Cycle workspace layout",
         "Step from full view to split view, hide tabs, or show tabs beside Chat",
-        "⇧⌘B",
+        if cfg!(windows) {
+            "Ctrl+Shift+B"
+        } else {
+            "⇧⌘B"
+        },
         false,
     ),
     (
@@ -3206,7 +3312,11 @@ const COMMANDS: &[Command] = &[
         None,
         "Open Changes tab",
         "Open the Changes tab",
-        "⌃⇧G",
+        if cfg!(windows) {
+            "Ctrl+Shift+G"
+        } else {
+            "⌃⇧G"
+        },
         true,
     ),
     (
@@ -3214,7 +3324,11 @@ const COMMANDS: &[Command] = &[
         Some("sidebar"),
         "New tab",
         "Show or hide Changes for the current chat",
-        "⌥⌘B",
+        if cfg!(windows) {
+            "Ctrl+Alt+B"
+        } else {
+            "⌥⌘B"
+        },
         false,
     ),
     (
@@ -3295,7 +3409,11 @@ const COMMANDS: &[Command] = &[
         Some("settings-profile"),
         "Show Mini",
         "Show Mini from anywhere",
-        "⌥Space",
+        if cfg!(windows) {
+            "Alt+Space"
+        } else {
+            "⌥Space"
+        },
         false,
     ),
     (
@@ -3303,7 +3421,7 @@ const COMMANDS: &[Command] = &[
         None,
         "Clear all unreads",
         "Mark all chats and scheduled task updates as read",
-        "⇧Esc",
+        if cfg!(windows) { "Shift+Esc" } else { "⇧Esc" },
         false,
     ),
     (
@@ -4026,7 +4144,9 @@ impl CommandMenu {
                         parts.extend(item.description.map(|d| format!("desc:{d}")));
                         parts.extend(item.project.as_ref().map(|p| p.to_string()));
                         parts.extend(item.keys.as_ref().map(|k| k.to_string()).or_else(|| {
-                            (item.is_chat() && !self.recent_cycle).then(|| format!("⌃{chat}"))
+                            (item.is_chat() && !self.recent_cycle).then(|| {
+                                format!("{}{chat}", if cfg!(windows) { "Ctrl+" } else { "⌃" })
+                            })
                         }));
                         let mut text = parts.join(" | ");
                         if let Some(s) = &item.snippet {
@@ -4970,13 +5090,14 @@ fn menu_row(
             .flatten()
             .and_then(|s| description_line(s, query))
     };
+    let shown = if item.thread.is_none() && item.file.is_none() && item.url.is_none() {
+        crate::ja::label(item.label.clone())
+    } else {
+        item.label.clone()
+    };
     let label = marked(
-        item.label.clone(),
-        &highlight(
-            &item.label,
-            if item.note { "" } else { query },
-            !item.is_chat(),
-        ),
+        shown.clone(),
+        &highlight(&shown, if item.note { "" } else { query }, !item.is_chat()),
         14.,
         21.,
         fg,
@@ -4986,7 +5107,7 @@ fn menu_row(
     let mut font = window.text_style().font();
     font.weight = FontWeight(430.);
     let run = TextRun {
-        len: item.label.len(),
+        len: shown.len(),
         font,
         color: fg,
         background_color: None,
@@ -4995,7 +5116,7 @@ fn menu_row(
     };
     let label_width = window
         .text_system()
-        .shape_line(item.label.clone(), px(14.), &[run], None)
+        .shape_line(shown, px(14.), &[run], None)
         .width;
     let label = tooltip(
         div()
@@ -5047,9 +5168,12 @@ fn menu_row(
             )
         })
         .when_some(
-            item.keys
-                .clone()
-                .or_else(|| (item.is_chat() && show_keys).then(|| format!("⌃{chat}").into())),
+            item.keys.clone().or_else(|| {
+                (item.is_chat() && show_keys).then(|| {
+                    format!("{}{chat}", if cfg!(windows) { "Ctrl+" } else { "⌃" })
+                    .into()
+                })
+            }),
             |d, keys| {
                 // `kbd` sits on the 21 px line's baseline, 3 px below its top.
                 d.child(

@@ -38,6 +38,10 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 vt100 = "0.18.1"
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+wry = { version = "0.57", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 # libjpeg's raw YUV planes, as Chromium's ImageDecoder decodes PDF page JPEGs.

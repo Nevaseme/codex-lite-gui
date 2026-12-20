@@ -21,10 +21,18 @@ impl ImageContext {
     fn items(&self) -> Vec<Item> {
         let mut items = Vec::with_capacity(3);
         if self.path.is_some() {
-            items.push(Item::new(REVEAL, "Reveal in Finder", true));
+            items.push(Item::new(
+                REVEAL,
+                if cfg!(windows) {
+                    crate::ja::tr("Show in Explorer")
+                } else {
+                    "Reveal in Finder"
+                },
+                true,
+            ));
         }
-        items.push(Item::new(COPY, "Copy Image", true));
-        items.push(Item::new(SAVE, "Save Image As…", true));
+        items.push(Item::new(COPY, crate::ja::tr("Copy Image"), true));
+        items.push(Item::new(SAVE, crate::ja::tr("Save Image As…"), true));
         items
     }
 

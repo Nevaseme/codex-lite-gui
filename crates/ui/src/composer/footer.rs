@@ -525,7 +525,7 @@ impl Composer {
                 crate::tooltip::tooltip(
                     pill("add-files", t)
                         .role(gpui::Role::Button)
-                        .aria_label("Add files and more")
+                        .aria_label(crate::ja::tr("Add files and more"))
                         .aria_expanded(self.slash.open && self.slash.mention)
                         .track_focus(&self.add_focus)
                         .focus_visible(crate::focus::trigger_focus)
@@ -564,7 +564,7 @@ impl Composer {
                         .child({
                             let trigger = pill("permissions", t)
                                 .role(gpui::Role::Button)
-                                .aria_label("Change permissions")
+                                .aria_label(crate::ja::tr("Change permissions"))
                                 .track_focus(&self.permissions_focus)
                                 .focus_visible(crate::focus::trigger_focus)
                                 .on_key_down(cx.listener(|this, event, window, cx| {
@@ -580,7 +580,8 @@ impl Composer {
                                     if self.footer_width > SM_WIDTH {
                                         d.child(
                                             text(
-                                                self.permission.short_label().to_owned(),
+                                                crate::ja::tr(self.permission.short_label())
+                                                    .to_owned(),
                                                 13.,
                                                 18.,
                                                 400.,
@@ -673,7 +674,7 @@ impl Composer {
                             pill("plan-mode", t)
                                 .group("plan-mode")
                                 .role(gpui::Role::Button)
-                                .aria_label("Plan")
+                                .aria_label(crate::ja::tr("Plan"))
                                 .tab_index(0)
                                 .focus_visible(crate::focus::trigger_focus)
                                 .px(px(6.))
@@ -689,8 +690,14 @@ impl Composer {
                                 )
                                 .when(self.footer_width > SM_WIDTH, |d| {
                                     d.child(
-                                        text("Plan", 13., 18., 400., t.text_tertiary)
-                                            .when(self.docked, |d| d.top_layer()),
+                                        text(
+                                            crate::ja::tr("Plan"),
+                                            13.,
+                                            18.,
+                                            400.,
+                                            t.text_tertiary,
+                                        )
+                                        .when(self.docked, |d| d.top_layer()),
                                     )
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_plan(cx))),
@@ -711,7 +718,7 @@ impl Composer {
                             pill("goal-mode", t)
                                 .group("goal-mode")
                                 .role(gpui::Role::Button)
-                                .aria_label("Clear goal")
+                                .aria_label(crate::ja::tr("Clear goal"))
                                 .tab_index(0)
                                 .focus_visible(crate::focus::trigger_focus)
                                 .px(px(6.))
@@ -728,7 +735,13 @@ impl Composer {
                                         .child(footer_icon("close", t.text_tertiary)),
                                 )
                                 .when(self.footer_width > SM_WIDTH, |d| {
-                                    d.child(text("Goal", 13., 18., 400., t.text_tertiary))
+                                    d.child(text(
+                                        crate::ja::tr("Goal"),
+                                        13.,
+                                        18.,
+                                        400.,
+                                        t.text_tertiary,
+                                    ))
                                 })
                                 .on_key_down(cx.listener(
                                     |this, event: &gpui::KeyDownEvent, _, cx| {

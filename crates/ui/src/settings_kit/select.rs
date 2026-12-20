@@ -460,7 +460,7 @@ impl Select {
                             .when(detail.is_some(), |row| row.pt(px(1.281_25)))
                             .children(inline_icon)
                             .child(
-                                text(choice.label.clone(), 13., 18.571_428, 430., t.text)
+                                text(crate::ja::label(choice.label.clone()), 13., 18.571_428, 430., t.text)
                                     .min_w_0()
                                     .truncate(),
                             ),

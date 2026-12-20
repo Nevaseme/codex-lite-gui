@@ -157,7 +157,11 @@ impl View {
         cx: &Context<Self>,
     ) -> Div {
         let title = if copied {
-            "Text copied — ⌘V to paste"
+            if cfg!(windows) {
+                "Text copied — Ctrl+V to paste"
+            } else {
+                "Text copied — ⌘V to paste"
+            }
         } else {
             "Your clipboard changed"
         };

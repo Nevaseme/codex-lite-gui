@@ -400,7 +400,7 @@ impl Composer {
             .child(
                 corner("reset-effort", "composer-reset", t.text_tertiary)
                     .role(gpui::Role::Button)
-                    .aria_label("Reset to default")
+                    .aria_label(crate::ja::tr("Reset to default"))
                     .right_0()
                     .when(interactive, |d| {
                         d.track_focus(&self.menu_focus.items[2]).on_click(
@@ -669,7 +669,7 @@ impl Composer {
             .flex()
             .flex_col()
             .child(div().px(px(8.)).py(px(4.)).child(text(
-                "Select model",
+                crate::ja::tr("Select model"),
                 13.,
                 18.5714,
                 430.,
@@ -689,9 +689,9 @@ impl Composer {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(text("Default", 13., 18.5714, 430., t.text))
+                            .child(text(crate::ja::tr("Default"), 13., 18.5714, 430., t.text))
                             .child(text(
-                                "Recommended set of models",
+                                crate::ja::tr("Recommended set of models"),
                                 12.,
                                 16.,
                                 400.,
@@ -806,7 +806,7 @@ impl Composer {
                     .flex()
                     .gap(px(16.))
                     .child(div().flex_1().child(text(
-                        "How should ChatGPT actions be approved?",
+                        crate::ja::tr("How should ChatGPT actions be approved?"),
                         13.,
                         16.,
                         430.,
@@ -817,7 +817,13 @@ impl Composer {
                             .id("permissions-learn-more")
                             .cursor_pointer()
                             .underline()
-                            .child(text("Learn more", 13., 16., 430., t.text_tertiary))
+                            .child(text(
+                                crate::ja::tr("Learn more"),
+                                13.,
+                                16.,
+                                430.,
+                                t.text_tertiary,
+                            ))
                             .on_click(|_, _, cx| cx.open_url(PERMISSIONS_DOCS)),
                     ),
             )
@@ -864,7 +870,13 @@ impl Composer {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(text(p.option_label().to_owned(), 13., 18.5714, 430., color))
+                            .child(text(
+                                crate::ja::tr(p.option_label()).to_owned(),
+                                13.,
+                                18.5714,
+                                430.,
+                                color,
+                            ))
                             .child(
                                 div()
                                     .whitespace_nowrap()

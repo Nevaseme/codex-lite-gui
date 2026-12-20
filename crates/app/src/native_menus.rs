@@ -1,6 +1,8 @@
 mod about;
 pub(crate) mod context_files;
 pub(crate) mod navigation;
+#[cfg(windows)]
+mod windows;
 
 use crate::{
     CloseWindow, FindInThread, GoBack, GoForward, Hide, HideOthers, LogOut, Minimize, NewChat,
@@ -48,6 +50,9 @@ fn effective_locale(locale: &str) -> String {
 }
 
 fn system_locale() -> String {
+    if cfg!(windows) {
+        return "ja-JP".to_owned();
+    }
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|name| std::env::var(name).ok().filter(|locale| !locale.is_empty()))
@@ -82,9 +87,13 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &ShowAbout, cx| cx.defer(about::open));
     cx.on_action(|_: &ToggleDebugPanel, cx| cx.defer(features::debug::toggle_panel));
     cx.bind_keys([
-        KeyBinding::new("cmd-shift-v", PasteAndMatchStyle, None),
-        KeyBinding::new("cmd-alt-shift-v", PasteAndMatchStyle, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("secondary-shift-v", PasteAndMatchStyle, None),
+        KeyBinding::new("secondary-alt-shift-v", PasteAndMatchStyle, None),
+        KeyBinding::new(
+            if cfg!(windows) { "f11" } else { "ctrl-cmd-f" },
+            ToggleFullScreen,
+            None,
+        ),
     ]);
     cx.on_action(|_: &OpenDocumentation, cx| {
         cx.open_url("https://developers.openai.com/codex/app")
@@ -110,6 +119,8 @@ pub(crate) fn init(cx: &mut App) {
 
 pub(crate) fn actions(root: Div, owner: &crate::Root, cx: &mut Context<crate::Root>) -> Div {
     let root = navigation::actions(root, owner, cx);
+    #[cfg(windows)]
+    let root = windows::attach(root, matches!(owner.state.route, crate::Route::Thread(_)));
     let root = if active_thread(owner, cx).is_some() {
         root.on_action(cx.listener(|this, _: &TogglePinnedSummary, _, cx| {
             if let Some(thread) = active_thread(this, cx) {
@@ -213,6 +224,7 @@ impl crate::Root {
             .map(effective_locale)
             .filter(|locale| !locale.is_empty())
             .unwrap_or_else(system_locale);
+        ui::ja::set_locale(&locale);
         if cx.try_global::<NativeMenuState>().is_some_and(|state| {
             state.sidebar_collapsible == sidebar_collapsible
                 && state.browser_available == browser_available
@@ -240,6 +252,7 @@ impl crate::Root {
             .map(effective_locale)
             .filter(|locale| !locale.is_empty())
             .unwrap_or_else(system_locale);
+        ui::ja::set_locale(&locale);
         cx.set_global(NativeMenuState {
             sidebar_collapsible,
             browser_available,

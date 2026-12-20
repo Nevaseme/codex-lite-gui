@@ -120,6 +120,80 @@ impl Backend for Lines {
     }
 }
 
+/// On Windows a deep link can start reads during window construction, even
+/// before the async task that sends initialize is scheduled. Keep them on this
+/// connection only. Never replay a request on a new connection.
+struct LiveLines {
+    lines: Lines,
+    early: Option<Vec<Value>>,
+}
+
+impl Backend for LiveLines {
+    fn send(&mut self, msg: Value) -> Result<()> {
+        match msg["method"].as_str() {
+            Some("initialize") => return self.lines.send(msg),
+            Some("initialized") => {
+                self.lines.send(msg)?;
+                for queued in self.early.take().unwrap_or_default() {
+                    self.lines.send(queued)?;
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        if let Some(queue) = self.early.as_mut() {
+            anyhow::ensure!(queue.len() < 64, "too many requests during initialization");
+            queue.push(msg);
+            return Ok(());
+        }
+        self.lines.send(msg)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn deep_link_reads_do_not_overtake_the_handshake() {
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut connection = LiveLines {
+        lines: Lines(Box::new(Capture(out.clone()))),
+        early: Some(Vec::new()),
+    };
+    for m in [
+        "thread/read",
+        "initialize",
+        "configRequirements/read",
+        "initialized",
+        "thread/list",
+    ] {
+        connection.send(json!({"method":m})).unwrap();
+    }
+    let bytes = out.lock().unwrap();
+    let methods: Vec<_> = serde_json::Deserializer::from_slice(&bytes)
+        .into_iter::<Value>()
+        .map(|v| v.unwrap()["method"].clone())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "initialized",
+            "thread/read",
+            "configRequirements/read",
+            "thread/list"
+        ]
+    );
+}
+
 /// Where server messages land: answers wake their [`Bridge::request`], the rest are events.
 #[derive(Clone)]
 struct Sink {
@@ -316,7 +390,15 @@ impl Bridge {
             }
             listener.close();
         });
-        let backend = Box::new(Lines(Box::new(write)));
+        let lines = Lines(Box::new(write));
+        let backend: Box<dyn Backend> = if spawned && child.is_none() {
+            Box::new(LiveLines {
+                lines,
+                early: Some(Vec::new()),
+            })
+        } else {
+            Box::new(lines)
+        };
         (Self::new(backend, sink, child, false), events)
     }
 

@@ -887,6 +887,9 @@ pub(super) fn voice_name(value: &str) -> String {
         .unwrap_or_default()
 }
 fn display_hotkey(value: &str) -> String {
+    if cfg!(windows) {
+        return value.replace("Command", "Ctrl");
+    }
     value
         .replace("Command", "⌘")
         .replace("Ctrl", "⌃")

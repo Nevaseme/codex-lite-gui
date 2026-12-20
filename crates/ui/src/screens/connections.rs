@@ -314,7 +314,13 @@ impl ConnectionsPage {
 
     fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(action, Action::StartPairing) {
-            let setup = !cx.global::<ConnectionsState>().setup_complete;
+            let state = cx.global::<ConnectionsState>();
+            let setup = !state.setup_complete
+                && !(cfg!(windows)
+                    && state
+                        .status
+                        .as_ref()
+                        .is_some_and(|s| s.status == Status::Connected));
             cx.update_global::<ConnectionsState, _>(|state, _| {
                 state.pairing_connected = false;
                 state.pairing = None;
@@ -399,7 +405,13 @@ impl ConnectionsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = cx.theme().clone();
-        if !state.setup_complete {
+        if !state.setup_complete
+            && !(cfg!(windows)
+                && state
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.status == Status::Connected))
+        {
             return self.empty_connections(&t, cx);
         }
         let enabled = state
@@ -423,6 +435,19 @@ impl ConnectionsPage {
             toggle,
             &t,
         )];
+        if cfg!(windows) {
+            let info = match state.status.as_ref().map(|s| s.status) {
+                Some(Status::Connected) => "Connected",
+                Some(Status::Connecting) => "Connecting",
+                Some(Status::Errored) => "Connection failed",
+                _ => "Disconnected",
+            };
+            rows.push(message(info, &t));
+            rows.push(message(
+                "Remote access ends when the Lite backend exits.",
+                &t,
+            ));
+        }
         if enabled {
             match &state.clients {
                 None => rows.push(message("Loading device list", &t)),
@@ -431,7 +456,13 @@ impl ConnectionsPage {
                         let detail = client
                             .last_seen_at
                             .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
-                            .map(|date| format!("Last connected {}", date.format("%b %-d, %Y")))
+                            .map(|date| {
+                                if crate::ja::enabled() {
+                                    format!("最終接続 {}", date.format("%Y/%m/%d"))
+                                } else {
+                                    format!("Last connected {}", date.format("%b %-d, %Y"))
+                                }
+                            })
                             .unwrap_or_else(|| "Authorized device".into());
                         let button = self.button(
                             format!("revoke-{}", client.client_id),
@@ -441,7 +472,7 @@ impl ConnectionsPage {
                             window,
                             cx,
                         );
-                        rows.push(row(client.label(), Some(detail), button, &t));
+                        rows.push(device_row(client.label(), Some(detail), button, &t));
                     }
                     let button = self.button(
                         "add-device",
@@ -486,9 +517,10 @@ impl ConnectionsPage {
             .flex_col()
             .gap(px(24.))
             .child(card(DEVICES_THAT_CONTROL, rows, &t))
-            .child(card(
-                "Other settings",
-                vec![row(
+            .when(!cfg!(windows), |column| {
+                column.child(card(
+                    "Other settings",
+                    vec![row(
                     KEEP_AWAKE,
                     Some(
                         "Prevent sleep when computer is plugged in and remote access is enabled"
@@ -497,8 +529,9 @@ impl ConnectionsPage {
                     awake,
                     &t,
                 )],
-                &t,
-            ))
+                    &t,
+                ))
+            })
     }
 
     fn activate_menu(
@@ -705,7 +738,7 @@ impl ConnectionsPage {
                         super::settings::button("Add", t.text_alpha_5, None, &t)
                             .id("add-ssh-connection")
                             .role(gpui::Role::Button)
-                            .aria_label("Add SSH connection")
+                            .aria_label(crate::ja::tr("Add SSH connection"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_ssh_discovery(window, cx)
                             })),
@@ -742,7 +775,7 @@ impl ConnectionsPage {
         let add = div()
             .id("connections-empty-add")
             .role(gpui::Role::Button)
-            .aria_label("Add")
+            .aria_label(crate::ja::tr("Add"))
             .focusable()
             .tab_index(0)
             .h(px(24.))
@@ -757,7 +790,13 @@ impl ConnectionsPage {
                 border: Some((px(1.), t.border)),
                 ..Default::default()
             }))
-            .child(text("Add", 13., 18., 430., t.text_primary_solid))
+            .child(text(
+                crate::ja::tr("Add"),
+                13.,
+                18.,
+                430.,
+                t.text_primary_solid,
+            ))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if ssh {
                     this.open_ssh_discovery(window, cx);
@@ -784,7 +823,7 @@ impl ConnectionsPage {
                     .pb(px(6.))
                     .flex()
                     .items_center()
-                    .child(text(title, 14., 21., 500., t.text)),
+                    .child(text(crate::ja::tr(title), 14., 21., 500., t.text)),
             )
             .child(
                 div()
@@ -815,7 +854,7 @@ impl ConnectionsPage {
                                     .gap(px(12.))
                                     .child(crate::icon::icon_sized(glyph, width, 24., t.text))
                                     .child(text(
-                                        description,
+                                        crate::ja::tr(description),
                                         13.,
                                         18.571_428,
                                         430.,
@@ -994,7 +1033,13 @@ impl Render for ConnectionsPage {
                                         .flex()
                                         .flex_col()
                                         .justify_center()
-                                        .child(text("Connections", 28., 33.6, 500., t.text)),
+                                        .child(text(
+                                            crate::ja::tr("Connections"),
+                                            28.,
+                                            33.6,
+                                            500.,
+                                            t.text,
+                                        )),
                                 ),
                             ),
                     )
@@ -1040,7 +1085,7 @@ fn connection_tab(label: &'static str, selected: bool, t: &Theme) -> Div {
             }))
         })
         .child(text(
-            label,
+            crate::ja::tr(label),
             13.,
             18.,
             430.,
@@ -1049,11 +1094,19 @@ fn connection_tab(label: &'static str, selected: bool, t: &Theme) -> Div {
 }
 
 fn message(label: &str, t: &Theme) -> Div {
-    div()
-        .p(px(24.))
-        .child(text(label.to_owned(), 13., 20., 430., t.text_secondary))
+    div().p(px(24.)).child(text(
+        crate::ja::tr(label).to_owned(),
+        13.,
+        20.,
+        430.,
+        t.text_secondary,
+    ))
 }
 fn row(title: &str, detail: Option<String>, control: AnyElement, t: &Theme) -> Div {
+    device_row(crate::ja::tr(title), detail, control, t)
+}
+
+fn device_row(title: &str, detail: Option<String>, control: AnyElement, t: &Theme) -> Div {
     div()
         .px(px(16.))
         .py(px(12.))
@@ -1069,7 +1122,14 @@ fn row(title: &str, detail: Option<String>, control: AnyElement, t: &Theme) -> D
                 .gap(px(2.))
                 .child(text(title.to_owned(), 13., 18.571_428, 500., t.text))
                 .children(detail.map(|text_value| {
-                    text(text_value, 12., 16., 430., t.text_secondary).whitespace_normal()
+                    text(
+                        crate::ja::label(text_value),
+                        12.,
+                        16.,
+                        430.,
+                        t.text_secondary,
+                    )
+                    .whitespace_normal()
                 })),
         )
         .child(control)
@@ -1081,7 +1141,13 @@ fn card(title: &str, rows: Vec<Div>, t: &Theme) -> Div {
         .flex_col()
         .gap(px(8.))
         .when(!title.is_empty(), |d| {
-            d.child(text(title.to_owned(), 14., 21., 500., t.text))
+            d.child(text(
+                crate::ja::tr(title).to_owned(),
+                14.,
+                21.,
+                500.,
+                t.text,
+            ))
         })
         .child(
             div()

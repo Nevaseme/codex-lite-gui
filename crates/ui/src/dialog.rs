@@ -4565,7 +4565,20 @@ impl Dialog {
                                 .bg(t.text_alpha_10)
                                 .flex()
                                 .items_center()
-                                .child(text("⌘↵", 12., 12., 430., t.text).opacity(0.8)),
+                                .child(
+                                    text(
+                                        if cfg!(windows) {
+                                            "Ctrl+Enter"
+                                        } else {
+                                            "⌘↵"
+                                        },
+                                        12.,
+                                        12.,
+                                        430.,
+                                        t.text,
+                                    )
+                                    .opacity(0.8),
+                                ),
                         ),
                     )
                 })

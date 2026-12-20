@@ -1,4 +1,4 @@
-//! An opt-in projection for one phone, one Windows-approved folder, one new thread.
+//! An opt-in projection for one phone, one Windows-approved folder, one selected read-only thread or a new chat.
 //! No public listener, no arbitrary JSON-RPC, no raw access to the thread database.
 use crate::{relay::Shared, shared};
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ struct Site {
     cwd: String,
     key: String,
     thread: Option<String>,
+    watch_only: bool,
     turn: Option<String>,
     serial: u64,
 }
@@ -44,6 +45,22 @@ pub fn enable(h: &Shared, v: &Value) -> Value {
     {
         return json!({"error":"Check host, user and folder"});
     }
+    // A pre-existing chat is selected on the PC, never by a web request.
+    // Validate against the engine, not a path provided by the phone.
+    let watch = if let Some(selected) = v.get("watch") {
+        let Some(id) = selected.as_str().filter(|id| valid_thread_id(id)) else {
+            return json!({"error":"Invalid thread id"});
+        };
+        let result = Rpc::open().and_then(|mut rpc| {
+            rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
+        });
+        if !result.is_ok_and(|r| matches_folder(&r["thread"], id, &cwd)) {
+            return json!({"error":"Thread and workspace do not match"});
+        }
+        Some(id.to_owned())
+    } else {
+        None
+    };
     let Ok(random) = getrandom::u64() else {
         return json!({"error":"RNG unavailable"});
     };
@@ -62,7 +79,8 @@ pub fn enable(h: &Shared, v: &Value) -> Value {
         ip,
         cwd,
         key: key.clone(),
-        thread: None,
+        watch_only: watch.is_some(),
+        thread: watch,
         turn: None,
         serial: random % 10000000,
     };
@@ -174,6 +192,9 @@ impl Site {
     fn action(&mut self, v: &Value, h: &Shared) -> io::Result<Value> {
         let bad = |msg: &str| io::Error::other(msg.to_owned());
         let action = v["action"].as_str().unwrap_or("");
+        if self.watch_only && action != "status" {
+            return Err(bad("この会話は閲覧専用です"));
+        }
         if action != "status" {
             if v["serial"] != self.serial {
                 return Err(bad("画面を更新してください"));
@@ -207,7 +228,8 @@ impl Site {
             .values()
             .filter(|r| r["params"]["threadId"] == id)
         {
-            if req["method"] == "item/commandExecution/requestApproval"
+            if !self.watch_only
+                && req["method"] == "item/commandExecution/requestApproval"
                 && req["params"]["command"].is_string()
             {
                 pending.push(json!({"id":req["id"],"params":req["params"]}));
@@ -280,15 +302,58 @@ impl Site {
             }
             messages.push(texts);
         }
+        if self.watch_only {
+            self.turn = r["data"][0]
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|_| r["data"][0]["status"] == "inProgress")
+                .map(str::to_string);
+        }
         // An interrupt or completion can arrive while the history call runs.
         if let Some(latest) = h.lock().unwrap().active.get(&id) {
             self.turn = Some(latest.clone())
         }
         messages.reverse();
         Ok(
-            json!({"cwd":self.cwd,"serial":self.serial,"thread":id,"messages":messages,"pending":pending,"turn":self.turn}),
+            json!({"cwd":self.cwd,"serial":self.serial,"watchOnly":self.watch_only,"thread":id,"messages":messages,"pending":pending,"turn":self.turn}),
         )
     }
+}
+
+fn valid_thread_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn matches_folder(thread: &Value, id: &str, cwd: &str) -> bool {
+    if thread["id"] != id {
+        return false;
+    }
+    let Some(dir) = thread["cwd"]
+        .as_str()
+        .map(Path::new)
+        .filter(|dir| dir.is_absolute())
+    else {
+        return false;
+    };
+    matches!((dir.canonicalize(), Path::new(cwd).canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Deliberately omit device names, installation identifiers and pairing secrets.
+pub fn remote_status() -> io::Result<Value> {
+    let mut rpc = Rpc::open()?;
+    let reply = rpc.call("remoteControl/status/read", json!({}))?;
+    let status = reply["status"]
+        .as_str()
+        .filter(|s| matches!(*s, "disabled" | "connecting" | "connected" | "errored"))
+        .ok_or_else(|| io::Error::other("Unexpected remote-control status"))?;
+    Ok(json!({"remoteControl":status,"environmentAvailable":reply["environmentId"].is_string()}))
 }
 
 struct Rpc {
@@ -390,6 +455,7 @@ fn reject_other_devices() {
         cwd: String::new(),
         key: String::new(),
         serial: 1,
+        watch_only: false,
         thread: None,
         turn: None,
     };
@@ -397,4 +463,42 @@ fn reject_other_devices() {
     assert!(!site.authorized("pc.example.ts.net", "alice", "100.64.0.2"));
     assert!(!site.authorized("pc.example.ts.net", "bob", "100.64.0.1"));
     assert!(!site.authorized("127.0.0.1", "alice", "100.64.0.1"));
+}
+
+#[test]
+fn phone_watch_is_folder_bound_and_never_mutates() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (tx, rx) = mpsc::sync_channel(1);
+    let hub = Arc::new(Mutex::new(crate::relay::Hub::new(tx)));
+    let dir = std::env::current_dir().unwrap();
+    let id = "12345678-1234-1234-1234-123456789abc";
+    let thread = json!({"id":id, "cwd":dir});
+    assert!(valid_thread_id(id));
+    assert!(!valid_thread_id(".."));
+    assert!(matches_folder(&thread, id, dir.to_str().unwrap()));
+    assert!(!matches_folder(&thread, "other", dir.to_str().unwrap()));
+    assert!(!matches_folder(
+        &thread,
+        id,
+        dir.parent().unwrap().to_str().unwrap()
+    ));
+    let mut site = Site {
+        host: String::new(),
+        user: String::new(),
+        ip: "127.0.0.1".parse().unwrap(),
+        key: String::new(),
+        cwd: dir.to_string_lossy().into_owned(),
+        thread: Some(id.into()),
+        turn: None,
+        serial: 1,
+        watch_only: true,
+    };
+    for action in ["send", "answer", "stop", "attach"] {
+        assert!(
+            site.action(&json!({"action":action,"serial":1,"accept":true}), &hub)
+                .is_err()
+        );
+    }
+    assert_eq!(site.serial, 1);
+    assert!(rx.try_recv().is_err());
 }

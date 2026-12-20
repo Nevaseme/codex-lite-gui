@@ -27,6 +27,7 @@ pub mod fixture;
 pub mod focus;
 pub mod icon;
 mod image_context;
+pub mod ja;
 pub mod motion;
 pub mod native_text;
 pub mod screens;
@@ -93,6 +94,10 @@ actions!(
         StartVoiceChat,
         /// Profile menu ▸ Help ▸ `Set up mobile` and `Set up remote`.
         OpenMobileSetup,
+        ShowFileMenu,
+        ShowEditMenu,
+        ShowViewMenu,
+        ShowHelpMenu,
         /// The profile avatar opened its menu: reload the account data in [`Profile`].
         RefreshProfile,
         /// `⌥⌘B`: show or hide the Changes side panel.
@@ -1079,7 +1084,7 @@ pub fn home_sidebar_header(
             // makes for the rows (they overlap the header buttons' layers), composited over
             // the sidebar's layer.
             .child(
-                text(label, 14., 21., 430., t.text_default_nav)
+                text(ja::tr(label), 14., 21., 430., t.text_default_nav)
                     .flex_1()
                     .top_layer(),
             )
@@ -1196,7 +1201,11 @@ pub fn home_sidebar_header(
                             .focus_visible(keyboard_ring(false))
                             .on_click(dispatch::<ToggleActivity>),
                         activity_label,
-                        Some("⌥⌘U"),
+                        Some(if cfg!(windows) {
+                            "Ctrl+Alt+U"
+                        } else {
+                            "⌥⌘U"
+                        }),
                         Side::Bottom,
                     ))
                     .child(div().w(px(8.)))
@@ -1211,7 +1220,7 @@ pub fn home_sidebar_header(
                     .focus_visible(keyboard_ring(false))
                     .on_click(dispatch::<OpenCommandMenu>),
                     "Search",
-                    Some("⌘K"),
+                    Some(if cfg!(windows) { "Ctrl+K" } else { "⌘K" }),
                     Side::Bottom,
                 )),
         )
@@ -2120,7 +2129,7 @@ impl Shell {
     }
 
     fn titlebar(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let native_inset = if window.is_fullscreen() {
+        let native_inset = if cfg!(windows) || window.is_fullscreen() {
             px(2.)
         } else {
             px(82.)
@@ -2159,7 +2168,7 @@ impl Shell {
             .top(px(9.))
         };
         // Open, Back and Forward end the sidebar's top row; closed, they follow its toggle.
-        let history_left = if self.sidebar_open {
+        let history_left = if self.sidebar_open && !cfg!(windows) {
             self.sidebar_width - px(72.)
         } else {
             nav_left + px(36.)
@@ -2187,10 +2196,46 @@ impl Shell {
                     window.start_window_move();
                 }
             })
+            .when(
+                cfg!(windows)
+                    && self.chat_chrome
+                    && self.sidebar_open
+                    && self.sidebar_width >= px(290.),
+                |bar| {
+                    let menu = |id: &'static str, label: &'static str| {
+                        div()
+                            .id(id)
+                            .h(px(28.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .hover({
+                                let fill = t.list_hover;
+                                move |s| s.bg(fill)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(text(ja::tr(label), 12., 18., 450., t.text_secondary))
+                    };
+                    bar.child(
+                        div()
+                            .absolute()
+                            .top(px(9.))
+                            .left(px(111.))
+                            .flex()
+                            .items_center()
+                            .child(menu("menu-file", "File").on_click(dispatch::<ShowFileMenu>))
+                            .child(menu("menu-edit", "Edit").on_click(dispatch::<ShowEditMenu>))
+                            .child(menu("menu-view", "View").on_click(dispatch::<ShowViewMenu>))
+                            .child(menu("menu-help", "Help").on_click(dispatch::<ShowHelpMenu>)),
+                    )
+                },
+            )
             .child(tooltip(
                 back.left(history_left).on_click(dispatch::<GoBack>),
                 "Back",
-                Some("⌘["),
+                Some(if cfg!(windows) { "Ctrl+[" } else { "⌘[" }),
                 Side::Bottom,
             ))
             .child(tooltip(
@@ -2198,7 +2243,7 @@ impl Shell {
                     .left(history_left + px(36.))
                     .on_click(dispatch::<GoForward>),
                 "Forward",
-                Some("⌘]"),
+                Some(if cfg!(windows) { "Ctrl+]" } else { "⌘]" }),
                 Side::Bottom,
             ))
             .when(self.chat_chrome, |d| {
@@ -2236,7 +2281,11 @@ impl Shell {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     "Toggle sidebar",
-                    Some("⇧⌘S"),
+                    Some(if cfg!(windows) {
+                        "Ctrl+Shift+S"
+                    } else {
+                        "⇧⌘S"
+                    }),
                     Side::Bottom,
                 ))
             })
@@ -2255,13 +2304,13 @@ impl Shell {
                             t,
                         )
                         .role(gpui::Role::Button)
-                        .aria_label("New chat")
+                        .aria_label(crate::ja::tr("New chat"))
                         .absolute()
                         .left(nav_left + px(108.))
                         .top(px(9.))
                         .on_click(dispatch::<NewChat>),
                         "New chat",
-                        Some("⌘N"),
+                        Some(if cfg!(windows) { "Ctrl+N" } else { "⌘N" }),
                         Side::Bottom,
                     ))
                 },

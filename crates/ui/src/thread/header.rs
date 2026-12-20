@@ -3,15 +3,47 @@ use crate::tooltip::{Side, tooltip};
 use gpui::{Anchor, Edges, anchored, deferred};
 
 const ACTIONS: [(&str, Option<&str>, bool); 9] = [
-    ("Rename", Some("⌥⌘R"), false),
-    ("Pin", Some("⌥⌘P"), false),
-    ("New side chat", Some("⌥⌘S"), false),
+    (
+        "Rename",
+        Some(if cfg!(windows) {
+            "Ctrl+Alt+R"
+        } else {
+            "⌥⌘R"
+        }),
+        false,
+    ),
+    (
+        "Pin",
+        Some(if cfg!(windows) {
+            "Ctrl+Alt+P"
+        } else {
+            "⌥⌘P"
+        }),
+        false,
+    ),
+    (
+        "New side chat",
+        Some(if cfg!(windows) {
+            "Ctrl+Alt+S"
+        } else {
+            "⌥⌘S"
+        }),
+        false,
+    ),
     ("Fork", None, true),
     ("Share", None, false),
     ("Copy", None, true),
     ("Open in new window", None, false),
     ("Open in", None, true),
-    ("Archive", Some("⇧⌘A"), false),
+    (
+        "Archive",
+        Some(if cfg!(windows) {
+            "Ctrl+Shift+A"
+        } else {
+            "⇧⌘A"
+        }),
+        false,
+    ),
 ];
 
 const SHARE: usize = 4;
@@ -190,7 +222,7 @@ impl ThreadView {
                                 .flex_none()
                                 .child(action_icon(index, t.text)),
                         )
-                        .child(text(label, 13., 18.5714, 430., t.text).flex_1())
+                        .child(text(crate::ja::label(label), 13., 18.5714, 430., t.text).flex_1())
                         .when_some(shortcut, |d, keys| {
                             d.child(text(keys, 12., 16., 430., t.text_tertiary))
                         })

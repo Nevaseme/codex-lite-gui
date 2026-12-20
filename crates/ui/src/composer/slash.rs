@@ -1399,7 +1399,7 @@ impl Composer {
             for (selected, &index) in self.slash.matches.iter().enumerate() {
                 if self.is_skill(index) && !skills_heading {
                     list = list.child(
-                        text("Skills", 12., 20., 500., t.text.opacity(0.5))
+                        text(crate::ja::tr("Skills"), 12., 20., 500., t.text.opacity(0.5))
                             .px(px(8.))
                             .py(px(5.)),
                     );

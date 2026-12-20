@@ -138,8 +138,9 @@ impl EventEmitter<Back> for HistoryPage {}
 
 impl HistoryPage {
     fn new(cx: &mut Context<Self>) -> Self {
-        let search =
-            cx.new(|cx| Composer::settings_compact_field("Search browsing history", "", cx));
+        let search = cx.new(|cx| {
+            Composer::settings_compact_field(crate::ja::tr("Search browsing history"), "", cx)
+        });
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let choices = [("all", "All"), ("agent", "Agent"), ("other", "Other")]
             .into_iter()
@@ -182,9 +183,9 @@ impl HistoryPage {
     fn confirm_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = cx.new(|cx| {
             Confirmation::new(
-                "Clear browsing data",
-                "Browsing history, cookies and site data, and cached files",
-                "Delete data",
+                if cfg!(windows) { crate::ja::tr("Clear history") } else { "Clear browsing data" },
+                if cfg!(windows) { crate::ja::tr("Only the list of visited pages will be cleared. Cookies and site data are kept.") } else { "Browsing history, cookies and site data, and cached files" },
+                crate::ja::tr("Delete data"),
                 window,
                 cx,
             )
@@ -221,7 +222,7 @@ impl HistoryPage {
             .items_center()
             .gap(px(6.))
             .when(visit.agent, |d| {
-                d.child(text("Agent", 13., 18., 430., t.text_secondary).flex_none())
+                d.child(text(crate::ja::tr("Agent"), 13., 18., 430., t.text_secondary).flex_none())
             })
             .child(
                 text(
@@ -245,7 +246,7 @@ impl HistoryPage {
         });
         let remove = action(
             "browsing-history-remove",
-            "Remove from history",
+            crate::ja::tr("Remove from history"),
             Kind::Danger,
             false,
             t,
@@ -327,7 +328,13 @@ impl Render for HistoryPage {
             .gap(px(4.))
             .cursor_pointer()
             .child(icon("arrow-left", 16., t.text_tertiary).runtime())
-            .child(text("Browser", 13., 18., 430., t.text_tertiary))
+            .child(text(
+                crate::ja::tr("Browser"),
+                13.,
+                18.,
+                430.,
+                t.text_tertiary,
+            ))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Back)));
         let header = div()
             .w_full()
@@ -335,7 +342,13 @@ impl Render for HistoryPage {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(text("All-time history", 16., 22., 500., t.text))
+            .child(text(
+                crate::ja::tr("All-time history"),
+                16.,
+                22.,
+                500.,
+                t.text,
+            ))
             .child(
                 div()
                     .flex()
@@ -345,7 +358,7 @@ impl Render for HistoryPage {
                         d.child(
                             action(
                                 "browsing-history-remove-selected",
-                                "Remove selected",
+                                crate::ja::tr("Remove selected"),
                                 Kind::Danger,
                                 false,
                                 &t,
@@ -359,7 +372,11 @@ impl Render for HistoryPage {
                     .child(
                         action(
                             "browsing-history-clear",
-                            "Clear browsing data",
+                            if cfg!(windows) {
+                                crate::ja::tr("Clear history")
+                            } else {
+                                "Clear browsing data"
+                            },
                             Kind::Secondary,
                             false,
                             &t,
@@ -389,15 +406,15 @@ impl Render for HistoryPage {
                     .child(self.source_menu.clone()),
             )
             .when(rows.is_empty(), |d| {
-                d.child(text(empty_title, 14., 21., 500., t.text))
-                    .child(paragraph(empty_detail, &t))
+                d.child(text(crate::ja::tr(empty_title), 14., 21., 500., t.text))
+                    .child(paragraph(crate::ja::tr(empty_detail), &t))
             })
             .when(!rows.is_empty(), |d| {
                 d.child(super::worktrees::card(rows, Some(&self.layer), &t))
             });
         frame(
             "browsing-history-page",
-            "Browsing history",
+            crate::ja::tr("Browsing history"),
             vec![back.into_any_element()],
             content,
             self.confirmation.as_ref(),
@@ -418,6 +435,45 @@ impl SettingsPane {
         cx: &mut Context<Self>,
     ) -> Vec<(&'static str, Vec<Div>)> {
         let row = |title, description, control| settings_row(title, description, control, t);
+        let manage = action(
+            "browsing-history-manage",
+            crate::ja::tr("Manage"),
+            Kind::Secondary,
+            false,
+            t,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            let page = cx.new(HistoryPage::new);
+            cx.subscribe(&page, |this, _, _: &Back, cx| {
+                this.browser_subpage = None;
+                cx.notify();
+            })
+            .detach();
+            this.browser_subpage = Some(page.into());
+            cx.notify();
+        }));
+        // Windows tabs do not expose the macOS download/automation controls.
+        if cfg!(windows) {
+            return vec![(
+                "General",
+                vec![
+                    row(
+                        "Browsing history",
+                        Some("View and manage pages visited in the built-in browser"),
+                        manage.into_any_element(),
+                    ),
+                    row(
+                        "WebView2",
+                        Some(if crate::ja::enabled() {
+                            "チャットで Ctrl+T を押すと開きます。ダウンロードとエージェントによるページ操作は無効です"
+                        } else {
+                            "Press Ctrl+T in a chat. Downloads and agent control are disabled."
+                        }),
+                        div().into_any_element(),
+                    ),
+                ],
+            )];
+        }
         let permissions = vec![
             row(
                 "Browse",
@@ -524,26 +580,9 @@ impl SettingsPane {
                 })
                 .collect()
         };
-        let manage = action(
-            "browsing-history-manage",
-            "Manage",
-            Kind::Secondary,
-            false,
-            t,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            let page = cx.new(HistoryPage::new);
-            cx.subscribe(&page, |this, _, _: &Back, cx| {
-                this.browser_subpage = None;
-                cx.notify();
-            })
-            .detach();
-            this.browser_subpage = Some(page.into());
-            cx.notify();
-        }));
         let download_manage = action(
             "download-history-manage",
-            "Manage",
+            crate::ja::tr("Manage"),
             Kind::Secondary,
             false,
             t,

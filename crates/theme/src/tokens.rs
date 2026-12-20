@@ -210,9 +210,19 @@ impl Theme {
         Self {
             appearance: Appearance::Dark,
             background_surface_under: rgba(0x0e0e0eff).into(),
-            surface: rgba(0x121212ff).into(),
+            surface: rgba(if cfg!(windows) {
+                0x181818ff
+            } else {
+                0x121212ff
+            })
+            .into(),
             page_surface_layout: rgba(0x1e1e1eb3).into(),
-            sidebar_background: rgba(0x12121280).into(),
+            sidebar_background: rgba(if cfg!(windows) {
+                0x1d1d1dff
+            } else {
+                0x12121280
+            })
+            .into(),
             surface_secondary: rgba(0x0e0e0eff).into(),
             surface_tertiary: rgba(0x282828ff).into(),
             surface_elevated: rgba(0x363636f5).into(),
@@ -237,7 +247,12 @@ impl Theme {
             text_alpha_60: white_mix(0.6),
             background_panel: rgba(0x232323ff).into(),
             composer_primary: rgba(0xffffffff).into(),
-            user_message_background: rgba(0x323232d9).into(),
+            user_message_background: rgba(if cfg!(windows) {
+                0x183e73ff
+            } else {
+                0x323232d9
+            })
+            .into(),
             text_composer_primary: rgba(0x000000ff).into(),
             code_block_background: rgba(0x101010ff).into(),
             text_selection: rgba(0x78787866).into(),
@@ -334,7 +349,12 @@ impl Theme {
             text_alpha_60: rgba(0x1a1c1f99).into(),
             background_panel: rgba(0xffffffff).into(),
             composer_primary: rgba(0x000000ff).into(),
-            user_message_background: rgba(0x000000ff).into(),
+            user_message_background: rgba(if cfg!(windows) {
+                0x0b5fcaff
+            } else {
+                0x000000ff
+            })
+            .into(),
             text_composer_primary: rgba(0xffffffff).into(),
             code_block_background: rgba(0xfcfcfcff).into(),
             text_selection: rgba(0xafafaf66).into(),

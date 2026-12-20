@@ -1410,7 +1410,7 @@ impl SettingsPane {
             .pb(px(6.))
             .flex()
             .items_center()
-            .child(text(title, 14., 21., 500., t.text))
+            .child(text(crate::ja::tr(title), 14., 21., 500., t.text))
     }
 
     /// `xc`: the System, Light and Dark radio tiles, each an 80×60 preview with a 2 px border.
@@ -1519,7 +1519,13 @@ impl SettingsPane {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(text("Advanced", 14., 21., 500., t.text_tertiary))
+            .child(text(
+                crate::ja::tr("Advanced"),
+                14.,
+                21.,
+                500.,
+                t.text_tertiary,
+            ))
             .child(icon(
                 // `s ? Mn : de`: down while open, right while closed.
                 if open {
@@ -1541,7 +1547,13 @@ impl SettingsPane {
             let reset = div()
                 .id("appearance-reset")
                 .role(gpui::Role::Button)
-                .child(text("Reset to default", 14., 21., 430., t.text_tertiary));
+                .child(text(
+                    crate::ja::tr("Reset to default"),
+                    14.,
+                    21.,
+                    430.,
+                    t.text_tertiary,
+                ));
             focus::ring(reset, &focus, Theme::RADIUS_LG, px(2.), cx)
                 .on_mouse_down(gpui::MouseButton::Left, focus_on_pointer(focus))
                 .on_click(cx.listener(|this, _, _, cx| this.reset_advanced(cx)))
@@ -1693,7 +1705,13 @@ impl SettingsPane {
                                     .flex()
                                     .flex_col()
                                     .justify_center()
-                                    .child(text("Appearance", 28., 33.6, 500., t.text)),
+                                    .child(text(
+                                        crate::ja::tr("Appearance"),
+                                        28.,
+                                        33.6,
+                                        500.,
+                                        t.text,
+                                    )),
                             ),
                         ),
                     )

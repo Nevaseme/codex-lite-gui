@@ -77,7 +77,7 @@ fn serve() -> io::Result<()> {
     let hub = state.clone();
     thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
-            hub.lock().unwrap().line(&line);
+            hub.lock().unwrap().line(line);
         }
         hub.lock().unwrap().ending = true;
     });
@@ -147,7 +147,8 @@ fn client(s: UnixStream, id: usize, h: &relay::Shared) -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel::<relay::Packet>(256);
     thread::spawn(move || {
         for frame in rx {
-            if out.write_all(frame.as_bytes()).is_err() {
+            if let Err(error) = out.write_all(frame.as_bytes()) {
+                eprintln!("client {id} write failed: {error}");
                 break;
             }
         }
@@ -222,7 +223,14 @@ fn main() -> io::Result<()> {
     if a.get(1).map(String::as_str) == Some("--serve") {
         return serve();
     }
+    if a.get(1).map(String::as_str) == Some("remote-status") {
+        println!("{}", mobile::remote_status()?);
+        return Ok(());
+    }
     let msg = match a.get(1).map(String::as_str) {
+        Some("watch") if a.len() == 7 => {
+            json!({"lite":"mobile","host":a[2],"user":a[3],"ip":a[4],"cwd":a[5],"watch":a[6]})
+        }
         Some("mobile") if a.len() == 6 => {
             json!({"lite":"mobile","host":a[2],"user":a[3],"ip":a[4],"cwd":a[5]})
         }
@@ -231,7 +239,7 @@ fn main() -> io::Result<()> {
         Some("status") | None => json!({"lite":"status"}),
         _ => {
             return Err(io::Error::other(
-                "Use status | quit | mobile HOST USER IP CWD | mobile-off",
+                "Use status | remote-status | quit | mobile HOST USER IP CWD | watch HOST USER IP CWD THREAD | mobile-off",
             ));
         }
     };

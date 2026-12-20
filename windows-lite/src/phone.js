@@ -10,7 +10,8 @@ function render(data) {
   view = data;
   el('login').hidden = true;
   el('editor').hidden = false;
-  el('folder').textContent = data.cwd;
+  el('folder').textContent = (data.watchOnly ? '閲覧専用 ・ ' : '') + data.cwd;
+  for (const id of ['send', 'text', 'stop']) el(id).hidden = !!data.watchOnly;
   el('state').textContent = data.pending?.length ? '確認待ち' : data.turn ? '実行中' : '接続済み';
   el('send').disabled = !!data.turn;
   el('stop').disabled = !data.turn;
@@ -48,7 +49,11 @@ async function call(action, extra = {}) {
       method: 'POST', headers: {'Content-Type':'application/json', Authorization: 'Bearer ' + token},
       body: JSON.stringify({action, serial:view.serial, ...extra}), signal:AbortSignal.timeout(15000)
     });
-    if (res.status === 403) { token = ''; el('login').hidden = false; el('editor').hidden = true; }
+    if (res.status === 403) {
+      token = ''; view = {}; lastMessages = lastQuestions = '';
+      el('login').hidden = false; el('editor').hidden = true;
+      for (const id of ['history', 'requests', 'folder']) el(id).replaceChildren();
+    }
     if (!res.ok) throw Error('接続先、端末、接続キーを確認してください。');
     const data = await res.json();
     if (data.error) throw Error(data.error);

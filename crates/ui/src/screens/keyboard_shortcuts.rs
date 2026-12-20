@@ -79,25 +79,44 @@ pub enum LinkModifier {
 
 impl LinkModifier {
     pub fn matches(self, modifiers: Modifiers) -> bool {
+        let primary = if cfg!(windows) {
+            modifiers.control && !modifiers.platform
+        } else {
+            modifiers.platform && !modifiers.control
+        };
         match self {
             Self::Unassigned => false,
-            Self::Primary => {
-                modifiers.platform && !modifiers.alt && !modifiers.shift && !modifiers.control
-            }
+            Self::Primary => primary && !modifiers.alt && !modifiers.shift,
             Self::Alt => {
                 modifiers.alt && !modifiers.platform && !modifiers.shift && !modifiers.control
             }
-            Self::PrimaryShift => {
-                modifiers.platform && modifiers.shift && !modifiers.alt && !modifiers.control
-            }
+            Self::PrimaryShift => primary && modifiers.shift && !modifiers.alt,
         }
     }
     fn label(self) -> &'static str {
         match self {
             Self::Unassigned => "Unassigned",
-            Self::Primary => "⌘+Click",
-            Self::Alt => "⌥+Click",
-            Self::PrimaryShift => "⇧⌘+Click",
+            Self::Primary => {
+                if cfg!(windows) {
+                    "Ctrl+Click"
+                } else {
+                    "⌘+Click"
+                }
+            }
+            Self::Alt => {
+                if cfg!(windows) {
+                    "Alt+Click"
+                } else {
+                    "⌥+Click"
+                }
+            }
+            Self::PrimaryShift => {
+                if cfg!(windows) {
+                    "Ctrl+Shift+Click"
+                } else {
+                    "⇧⌘+Click"
+                }
+            }
         }
     }
 }
@@ -180,7 +199,24 @@ impl Preferences {
                 return &[];
             }
             let primary = tab == (self.primary_number_shortcut_target == Some(NumberTarget::Tabs));
-            let numbers = if primary { CMD_NUMBERS } else { CTRL_NUMBERS };
+            let numbers = if cfg!(windows) {
+                const SECONDARY: &[&str] = &[
+                    "Ctrl+Shift+1",
+                    "Ctrl+Shift+2",
+                    "Ctrl+Shift+3",
+                    "Ctrl+Shift+4",
+                    "Ctrl+Shift+5",
+                    "Ctrl+Shift+6",
+                    "Ctrl+Shift+7",
+                    "Ctrl+Shift+8",
+                    "Ctrl+Shift+9",
+                ];
+                if primary { CTRL_NUMBERS } else { SECONDARY }
+            } else if primary {
+                CMD_NUMBERS
+            } else {
+                CTRL_NUMBERS
+            };
             return &numbers[index - 1..index];
         }
         if let Some(n) = command.id.strip_prefix("switchToMode")
@@ -250,6 +286,7 @@ impl Preferences {
     fn conflict(&self, command: &Command, key: &str) -> Option<&'static str> {
         let key = canonical(key);
         match key.split_whitespace().next()? {
+            "ctrl-f" if cfg!(windows) => return Some("Find"),
             "cmd-f" => return Some("Find"),
             "cmd-g" => return Some("Find Next"),
             "cmd-shift-g" => return Some("Find Previous"),
@@ -339,6 +376,7 @@ pub fn canonical(accelerator: &str) -> String {
             let mut parts: Vec<_> = chord
                 .split('+')
                 .map(|part| match part {
+                    "CmdOrCtrl" | "Command" | "Cmd" if cfg!(windows) => "ctrl",
                     "CmdOrCtrl" | "Command" | "Cmd" => "cmd",
                     "Control" | "Ctrl" => "ctrl",
                     "Option" | "Alt" => "alt",
@@ -351,6 +389,7 @@ pub fn canonical(accelerator: &str) -> String {
             if parts.len() > 1 {
                 let key = parts.pop().unwrap_or_default();
                 parts.sort_unstable();
+                parts.dedup();
                 parts.push(key);
             }
             parts.join("-")
@@ -396,6 +435,27 @@ pub fn shortcut_label(id: &str, cx: &App) -> Option<String> {
 }
 
 pub fn key_label(accelerator: &str) -> String {
+    if cfg!(windows) {
+        return accelerator
+            .split_whitespace()
+            .map(|chord| {
+                let mut held = Vec::new();
+                for part in chord.split('+') {
+                    let key = match part {
+                        "Command" | "CmdOrCtrl" | "Ctrl" | "Cmd" | "Control" => "Ctrl",
+                        "Option" => "Alt",
+                        "Return" => "Enter",
+                        other => other,
+                    };
+                    if !held.contains(&key) {
+                        held.push(key);
+                    }
+                }
+                held.join("+")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
     accelerator
         .split_whitespace()
         .map(|chord| {
@@ -1133,8 +1193,17 @@ impl KeyboardPage {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(text(command.title, 13., 18.571_428, 500., t.text).truncate())
-            .child(text(command.detail, 12., 16., 430., t.text_secondary).whitespace_normal());
+            .child(text(crate::ja::tr(command.title), 13., 18.571_428, 500., t.text).truncate())
+            .child(
+                text(
+                    crate::ja::tr(command.detail),
+                    12.,
+                    16.,
+                    430.,
+                    t.text_secondary,
+                )
+                .whitespace_normal(),
+            );
         if command.id == "toggleSidebar" && keys.iter().any(|key| canonical(key) == "cmd-b") {
             description = description.child(
                 text(
@@ -1200,14 +1269,30 @@ impl KeyboardPage {
             (
                 "Number shortcuts",
                 if tabs {
-                    "Use ⌘1–9 to switch tabs and ⌃1–9 to switch chats"
+                    if cfg!(windows) {
+                        "Ctrl+1～9 でタブ、Ctrl+Shift+1～9 でチャットを切り替えます"
+                    } else {
+                        "Use ⌘1–9 to switch tabs and ⌃1–9 to switch chats"
+                    }
                 } else {
-                    "Use ⌘1–9 to switch chats and ⌃1–9 to switch tabs"
+                    if cfg!(windows) {
+                        "Ctrl+1～9 でチャット、Ctrl+Shift+1～9 でタブを切り替えます"
+                    } else {
+                        "Use ⌘1–9 to switch chats and ⌃1–9 to switch tabs"
+                    }
                 },
                 if tabs {
-                    "⌘1-9 for Tabs"
+                    if cfg!(windows) {
+                        "Ctrl+1～9 でタブ切り替え"
+                    } else {
+                        "⌘1-9 for Tabs"
+                    }
                 } else {
-                    "⌘1-9 for Chats"
+                    if cfg!(windows) {
+                        "Ctrl+1～9 でチャット切り替え"
+                    } else {
+                        "⌘1-9 for Chats"
+                    }
                 },
                 Control::NumberMenu,
                 self.number_menu,
@@ -1268,19 +1353,54 @@ impl KeyboardPage {
             .child(trigger);
         let options: Vec<(&str, Control)> = if number {
             vec![
-                ("⌘1-9 for Tabs", Control::Number(NumberTarget::Tabs)),
-                ("⌘1-9 for Chats", Control::Number(NumberTarget::Sidebar)),
+                (
+                    if cfg!(windows) {
+                        "Ctrl+1～9 でタブ切り替え"
+                    } else {
+                        "⌘1-9 for Tabs"
+                    },
+                    Control::Number(NumberTarget::Tabs),
+                ),
+                (
+                    if cfg!(windows) {
+                        "Ctrl+1～9 でチャット切り替え"
+                    } else {
+                        "⌘1-9 for Chats"
+                    },
+                    Control::Number(NumberTarget::Sidebar),
+                ),
             ]
         } else {
             vec![
                 ("Unassigned", Control::Link(LinkModifier::Unassigned)),
-                ("⌘+Click", Control::Link(LinkModifier::Primary)),
-                ("⌥+Click", Control::Link(LinkModifier::Alt)),
-                ("⇧⌘+Click", Control::Link(LinkModifier::PrimaryShift)),
+                (
+                    if cfg!(windows) {
+                        "Ctrl+Click"
+                    } else {
+                        "⌘+Click"
+                    },
+                    Control::Link(LinkModifier::Primary),
+                ),
+                (
+                    if cfg!(windows) {
+                        "Alt+Click"
+                    } else {
+                        "⌥+Click"
+                    },
+                    Control::Link(LinkModifier::Alt),
+                ),
+                (
+                    if cfg!(windows) {
+                        "Ctrl+Shift+Click"
+                    } else {
+                        "⇧⌘+Click"
+                    },
+                    Control::Link(LinkModifier::PrimaryShift),
+                ),
             ]
         };
         let menu = if open {
-            // The original popup sizes to its widest label (Chromium's measure, "⌘1-9 for Chats"
+            // Fit the widest shortcut label.
             // and "Unassigned"), 6 px and an 18 px check slot, in 8 px row padding inside the
             // popover's 4 px padding.
             let widest = if number { 93.02 } else { 72.83 };
@@ -1371,7 +1491,7 @@ impl KeyboardPage {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(text(title, 13., 18.571_428, 500., t.text))
+                    .child(text(crate::ja::tr(title), 13., 18.571_428, 500., t.text))
                     .child(text(detail, 12., 16., 430., t.text_secondary).whitespace_normal())
                     .when(error, |d| {
                         d.child(text(
@@ -1479,7 +1599,13 @@ impl Render for KeyboardPage {
         }
         if !loaded {
             if error.is_none() {
-                cards = cards.child(text("Loading shortcuts…", 13., 20., 430., t.text_secondary));
+                cards = cards.child(text(
+                    crate::ja::tr("Loading shortcuts…"),
+                    13.,
+                    20.,
+                    430.,
+                    t.text_secondary,
+                ));
             }
         } else if rows.is_empty() && dictation.is_empty() && !number {
             cards = cards.child(self.card(
@@ -1727,7 +1853,13 @@ impl Render for KeyboardPage {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(text("Keyboard shortcuts", 28., 33.6, 500., t.text))
+                                .child(text(
+                                    crate::ja::tr("Keyboard shortcuts"),
+                                    28.,
+                                    33.6,
+                                    500.,
+                                    t.text,
+                                ))
                                 .children(reset),
                         ),
                     )
@@ -1764,6 +1896,14 @@ impl Render for KeyboardPage {
 #[cfg(test)]
 mod tests {
     use super::mode_keys;
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_key_labels_match_command_bindings() {
+        assert_eq!(super::canonical("CmdOrCtrl+T"), "ctrl-t");
+        assert_eq!(super::canonical("Command+Shift+N"), "ctrl-shift-n");
+        assert_eq!(super::key_label("CmdOrCtrl+Shift+N"), "Ctrl+Shift+N");
+    }
 
     #[test]
     fn mode_defaults_follow_the_platform() {

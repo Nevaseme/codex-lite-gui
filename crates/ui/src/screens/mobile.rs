@@ -107,8 +107,11 @@ fn feature(glyph: &'static str, title: &'static str, body: &'static str, t: &The
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(text(title, 14., 21., 430., t.text))
-                .child(text(body, 13., 19.5, 430., t.text_tertiary).whitespace_normal()),
+                .child(text(crate::ja::tr(title), 14., 21., 430., t.text))
+                .child(
+                    text(crate::ja::label(body), 13., 19.5, 430., t.text_tertiary)
+                        .whitespace_normal(),
+                ),
         )
 }
 
@@ -525,13 +528,19 @@ fn setup_toggle(
             div()
                 .flex_1()
                 .text_left()
-                .child(text(label, 14., 21., 430., t.text))
-                .child(text(body, 13., 19.5, 430., t.text_secondary).whitespace_normal()),
+                .child(text(crate::ja::tr(label), 14., 21., 430., t.text))
+                .child(
+                    text(crate::ja::tr(body), 13., 19.5, 430., t.text_secondary)
+                        .whitespace_normal(),
+                ),
         )
         .child(control)
 }
 
 fn connected_rows(state: &ConnectionsState, t: &Theme, cx: &App) -> Vec<Div> {
+    if cfg!(windows) {
+        return Vec::new();
+    }
     let mut rows = vec![setup_toggle(
         ("mobile-keep-awake", "Keep this Mac awake"),
         "Prevent sleep when this computer is plugged in and remote access is enabled",
@@ -717,7 +726,7 @@ impl Render for MobileSetupPage {
                 })
                 // The label box is the text's own width, so Blink's inherited `text-center`
                 // moves nothing; GPUI centers in the device-px-snapped box and shifts it.
-                .child(text(label, 14., 18., 430., foreground).text_left())
+                .child(text(crate::ja::tr(label), 14., 18., 430., foreground).text_left())
                 .when(disabled, |b| b.opacity(0.4));
             crate::focus::shadow_ring(control, focus, Theme::RADIUS_FULL, px(2.), cx)
         };
@@ -744,9 +753,17 @@ impl Render for MobileSetupPage {
             ),
             SetupStep::Initial | SetupStep::Pending | SetupStep::Error => (
                 if self.dialog_mode {
-                    "Connect a device to this Mac"
+                    if cfg!(windows) {
+                        "Connect a device to this PC"
+                    } else {
+                        "Connect a device to this Mac"
+                    }
                 } else {
-                    "Connect your phone to this Mac"
+                    if cfg!(windows) {
+                        "Connect your phone to this PC"
+                    } else {
+                        "Connect your phone to this Mac"
+                    }
                 },
                 "Continue chats from the ChatGPT desktop app on your phone or another device",
             ),
@@ -777,7 +794,7 @@ impl Render for MobileSetupPage {
                     .gap(px(8.))
                     .child(
                         text(
-                            heading,
+                            crate::ja::tr(heading),
                             if self.dialog_mode { 20. } else { 28. },
                             if self.dialog_mode { 28. } else { 35. },
                             if self.dialog_mode { 500. } else { 400. },
@@ -788,7 +805,7 @@ impl Render for MobileSetupPage {
                     )
                     .child(
                         text(
-                            description,
+                            crate::ja::tr(description),
                             if self.dialog_mode { 14. } else { 16. },
                             if self.dialog_mode { 21. } else { 24. },
                             430.,
@@ -798,12 +815,31 @@ impl Render for MobileSetupPage {
                         .text_wrap_pretty(),
                     ),
             );
+        let column = column.when(
+            cfg!(windows)
+                && matches!(
+                    step,
+                    SetupStep::AllowHost | SetupStep::Ready | SetupStep::Connected
+                ),
+            |c| {
+                c.child(
+                    text(
+                        crate::ja::tr("Remote access ends when the Lite backend exits."),
+                        13.,
+                        19.,
+                        430.,
+                        t.text_secondary,
+                    )
+                    .whitespace_normal(),
+                )
+            },
+        );
         let column = match step {
             SetupStep::AllowHost | SetupStep::AllowError | SetupStep::Enabling => column
                 // `px-5` plus the 1 px border, which the decoration paints outside layout.
                 .child(button("allow-host", "Allow").px(px(21.)).on_click(|_, _, cx| connections::dispatch(Action::SetEnabled(true), cx)))
                 .when(step == SetupStep::AllowError, |column| column.child(text(
-                    "Couldn’t enable remote control. Try again", 13., 18.571_428, 430., t.text_error,
+                    crate::ja::tr("Couldn’t enable remote control. Try again"), 13., 18.571_428, 430., t.text_error,
                 ))),
             SetupStep::Waiting | SetupStep::Ready => {
                 let mut column = column;
@@ -818,17 +854,17 @@ impl Render for MobileSetupPage {
                 let column = if self.computer_device {
                     column.children(state.pairing.as_ref().and_then(|p|p.manual_pairing_code.clone()).map(|code| {
                         text(code, 32., 40., 500., t.text)
-                    })).child(text("Click Add in the Settings > Connections > Control other devices tab on your other computer and enter this code", 14., 21., 430., t.text_secondary).whitespace_normal())
+                    })).child(text(crate::ja::tr("Click Add in the Settings > Connections > Control other devices tab on your other computer and enter this code"), 14., 21., 430., t.text_secondary).whitespace_normal())
                 } else {
                     column.children(qr.map(|qr| qr_image(qr, t.text, t.surface)))
                 }
                     .when(state.pairing.is_none() && state.pairing_error.is_none(), |column| column.child(text(
-                        "Loading pairing code", 13., 20., 430., t.text_secondary,
+                        if cfg!(windows) && !state.pending { if crate::ja::enabled() { "下のボタンで新しいコードを発行できます" } else { "Request a new pairing code below" } } else {crate::ja::tr("Loading pairing code")}, 13., 20., 430., t.text_secondary,
                     )))
                     .children(state.pairing_error.as_ref().map(|error| text(
-                        format!("Pairing code unavailable: {error}"), 13., 20., 430., t.text_secondary,
+                        if crate::ja::enabled() {format!("コードを取得できませんでした。{error}")} else {format!("Pairing code unavailable: {error}")}, 13., 20., 430., t.text_secondary,
                     )))
-                    .child(button("refresh-pairing", "Refresh pairing code").px(px(20.))
+                    .child(button("refresh-pairing", if crate::ja::enabled() && state.pairing.is_none() { "ペアリングコードを発行" } else { "Refresh pairing code" }).px(px(20.))
                         .on_click(|_, _, cx| connections::dispatch(Action::RefreshPairing, cx)));
                 if step == SetupStep::Ready {
                     column.child(button("manage-connections", "Manage connections").px(px(20.)).on_click(crate::dispatch::<ManageConnections>))
@@ -890,7 +926,7 @@ impl Render for MobileSetupPage {
                 .when(!self.dialog_mode, |column| column.child(
                     div().w_full().max_w(px(400.)).child(
                         text(
-                            "ChatGPT can access your desktop—including files, apps, and your browser—to complete tasks you send from your phone. This can introduce security risks. Only connect devices that you own and trust.",
+                            crate::ja::tr("ChatGPT can access your desktop—including files, apps, and your browser—to complete tasks you send from your phone. This can introduce security risks. Only connect devices that you own and trust."),
                             12.,
                             18.,
                             430.,
@@ -901,7 +937,7 @@ impl Render for MobileSetupPage {
                 ))
                 .when(step == SetupStep::Error, |c| {
                     c.child(text(
-                        "Couldn’t check security requirements. Try again",
+                        crate::ja::tr("Couldn’t check security requirements. Try again"),
                         13.,
                         18.571_428,
                         430.,
@@ -945,7 +981,7 @@ impl Render for MobileSetupPage {
                         .size(px(24.))
                         .p(px(4.))
                         .role(gpui::Role::Button)
-                        .aria_label("Close")
+                        .aria_label(crate::ja::tr("Close"))
                         .focusable()
                         .tab_index(0)
                         .child(icon::icon("close", 16., gpui::Hsla { a: 0.8, ..t.text }))
@@ -1023,7 +1059,7 @@ impl Render for MobileSetupPage {
                             .items_center()
                             // Chromium paints the toolbar into a transparent composited layer.
                             .layer()
-                            .child(text("Set up Remote", 14., 21., 500., t.text)),
+                            .child(text(crate::ja::tr("Set up Remote"), 14., 21., 500., t.text)),
                     )
                 },
             )

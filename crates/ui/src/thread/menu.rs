@@ -477,7 +477,7 @@ fn selected_text_items(_selection: &str) -> Vec<Item> {
         Item::new("searchWithGoogle", "Search with Google", true),
         Item::separator("separator"),
         Item {
-            accelerator: Some("⌘C".into()),
+            accelerator: Some((if cfg!(windows) { "Ctrl+C" } else { "⌘C" }).into()),
             ..Item::new("copy", "Copy", true)
         },
     ]

@@ -78,7 +78,7 @@ impl Render for PlanSummary {
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .child(text("Plan", 14., 20., 530., t.text)),
+                    .child(text(crate::ja::tr("Plan"), 14., 20., 530., t.text)),
             )
             .child(div().px(pad).pb(pad).child(body));
         div()

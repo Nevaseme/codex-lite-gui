@@ -259,3 +259,53 @@ fn handoff() {
     assert_eq!(turns[1]["id"], a);
     println!("Verified two unique turns in the original order, same thread.");
 }
+
+#[test]
+#[ignore = "reads one explicit test thread via loopback only, without starting a turn"]
+fn watch_existing_thread() {
+    use std::io::Read;
+    use std::net::TcpStream;
+    let id =
+        env::var("CODEX_LITE_WATCH_TEST").expect("set the ID of a dedicated test conversation");
+    let mut engine = Engine::open(true);
+    let record = engine.rpc("thread/read", json!({"threadId":id, "includeTurns":false}));
+    assert_eq!(record["thread"]["id"], id);
+    let cwd = record["thread"]["cwd"].as_str().unwrap();
+    assert!(
+        std::path::Path::new(cwd).is_dir(),
+        "The test workspace must still exist"
+    );
+    let enabled = shared::control(json!({"lite":"mobile","host":"pc.example.ts.net",
+        "user":"alice","ip":"100.64.0.1","cwd":cwd,"watch":id}))
+    .unwrap();
+    let port = enabled["port"].as_u64().expect("open loopback") as u16;
+    let key = enabled["key"].as_str().unwrap();
+    let query = |data: Value| {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(12)))
+            .unwrap();
+        let data = data.to_string();
+        write!(socket,"POST /action HTTP/1.1\r\nHost: pc.example.ts.net\r\nTailscale-User-Login: alice\r\nX-Forwarded-For: 100.64.0.1\r\nOrigin: https://pc.example.ts.net\r\nAuthorization: Bearer {key}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{data}",data.len()).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200") && !response.contains(key));
+        serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let state = query(json!({"action":"status"}));
+    assert_eq!(state["watchOnly"], true);
+    assert_eq!(state["thread"], id);
+    let messages = state["messages"].as_array().unwrap();
+    assert!(!messages.is_empty() && messages.len() <= 6);
+    let refused = query(json!({"action":"answer","serial":state["serial"]}));
+    assert_eq!(refused["error"], "この会話は閲覧専用です");
+    let _ = shared::control(json!({"lite":"mobile-off"})).unwrap();
+    assert_eq!(
+        shared::control(json!({"lite":"status"})).unwrap()["mobile"],
+        false
+    );
+    println!(
+        "Verified read-only loopback watch, {} turns, then revoked access.",
+        messages.len()
+    );
+}

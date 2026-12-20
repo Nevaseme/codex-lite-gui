@@ -1334,6 +1334,7 @@ impl TerminalPanel {
             None => {
                 // Read per tab so a changed setting applies to the next new terminal.
                 let mut command = CommandBuilder::new(configured_shell(cx));
+                #[cfg(not(windows))]
                 command.arg("-l");
                 command.cwd(cwd);
                 command.env("TERM", "xterm-256color");

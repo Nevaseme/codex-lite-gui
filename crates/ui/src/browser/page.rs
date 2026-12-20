@@ -1,5 +1,5 @@
 //! The web page behind a [`super::BrowserTab`]: a native WKWebView when the window has an
-//! AppKit view, else [`Detached`] navigation state.
+//! AppKit view, WebView2 on Windows, else [`Detached`] navigation state.
 
 use gpui::{Bounds, Pixels, Window};
 use url::Url;
@@ -10,6 +10,9 @@ use super::{LoadError, PageState};
 mod download;
 
 #[cfg(target_os = "macos")]
+mod native;
+#[cfg(windows)]
+#[path = "page/windows.rs"]
 mod native;
 #[cfg(target_os = "macos")]
 pub(super) use native::{WidgetPage, clear_site_data};
@@ -36,7 +39,7 @@ pub(super) enum PageChange {
     DocumentStarted,
     /// The page asked for a new window (`target=_blank`, `window.open`); the owner opens
     /// the address in a new browser tab.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     NewWindow(Url),
     /// A right-click outside editable text and selections, in page (viewport) pixels; the
     /// owner shows the page context menu there.
@@ -50,13 +53,21 @@ pub(super) enum PageChange {
 }
 
 pub(super) enum Page {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     Native(native::WebPage),
     Detached(Detached),
 }
 
 impl Page {
-    pub fn new(window: &Window, changed: async_channel::Sender<PageChange>) -> Self {
+    pub fn new(
+        window: &Window,
+        changed: async_channel::Sender<PageChange>,
+        _cx: &gpui::App,
+    ) -> Self {
+        #[cfg(windows)]
+        if let Some(page) = native::WebPage::new(window, changed.clone(), _cx) {
+            return Self::Native(page);
+        }
         #[cfg(target_os = "macos")]
         if let Some(page) = native::WebPage::new(window, changed.clone()) {
             return Self::Native(page);
@@ -71,7 +82,7 @@ impl Page {
 
     pub fn load(&mut self, url: &Url) {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Native(page) => page.load(url),
             Self::Detached(page) => page.load(url),
         }
@@ -79,7 +90,7 @@ impl Page {
 
     pub fn back(&mut self) {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Native(page) => page.back(),
             Self::Detached(page) => page.step(-1),
         }
@@ -87,7 +98,7 @@ impl Page {
 
     pub fn forward(&mut self) {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Native(page) => page.forward(),
             Self::Detached(page) => page.step(1),
         }
@@ -96,7 +107,7 @@ impl Page {
     /// `hard` reloads from the origin, past the cache.
     pub fn reload(&mut self, hard: bool) {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Native(page) => page.reload(hard),
             Self::Detached(page) => {
                 let _ = hard;
@@ -181,7 +192,7 @@ impl Page {
 
     pub fn state(&self) -> PageState {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Native(page) => page.state(),
             Self::Detached(page) => page.state(),
         }
@@ -190,7 +201,7 @@ impl Page {
     /// Lays the page over `bounds` (window coordinates) and shows it.
     pub fn place(&self, bounds: Bounds<Pixels>) {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Native(page) => page.place(bounds),
             Self::Detached(_) => {
                 let _ = bounds;
@@ -200,7 +211,7 @@ impl Page {
 
     pub fn set_hidden(&self, hidden: bool) {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Native(page) => page.set_hidden(hidden),
             Self::Detached(_) => {
                 let _ = hidden;

@@ -560,6 +560,13 @@ impl Root {
                     this.sidebar_scope = Some(current);
                     this.set_sidebar_layout(persisted.layout.clone(), cx);
                 })?;
+                // Coalesce successive account and route updates before issuing
+                // the costly RPC. Dropping an already-sent RPC cannot cancel
+                // the temporary MCP processes spawned for it by app-server.
+                #[cfg(windows)]
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(650))
+                    .await;
                 let catalog = match catalog(&bridge).await {
                     Ok(catalog) => Some(catalog),
                     Err(error) => {

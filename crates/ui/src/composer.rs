@@ -313,8 +313,9 @@ pub fn bind_keys(cx: &mut App) {
     let c = Some(KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("enter", Submit, c),
-        KeyBinding::new("cmd-enter", ModifiedSubmit, c),
+        KeyBinding::new("secondary-enter", ModifiedSubmit, c),
         KeyBinding::new("escape", Dismiss, Some(REQUEST_CONTEXT)),
+        #[cfg(not(windows))]
         KeyBinding::new("cmd-enter", Submit, Some(REQUEST_FORM_CONTEXT)),
         KeyBinding::new("ctrl-enter", Submit, Some(REQUEST_FORM_CONTEXT)),
         KeyBinding::new("shift-enter", Newline, c),
@@ -331,6 +332,18 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-down", SelectDown, c),
         KeyBinding::new("home", LineStart, c),
         KeyBinding::new("end", LineEnd, c),
+        #[cfg(windows)]
+        KeyBinding::new("ctrl-left", WordLeft, c),
+        #[cfg(windows)]
+        KeyBinding::new("ctrl-right", WordRight, c),
+        #[cfg(windows)]
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
+        #[cfg(windows)]
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
+        #[cfg(windows)]
+        KeyBinding::new("ctrl-backspace", DeleteWordBackward, c),
+        #[cfg(windows)]
+        KeyBinding::new("ctrl-delete", DeleteWordForward, c),
         KeyBinding::new("cmd-left", LineStart, c),
         KeyBinding::new("cmd-right", LineEnd, c),
         KeyBinding::new("alt-left", WordLeft, c),
@@ -342,7 +355,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-backspace", DeleteToLineStart, c),
         KeyBinding::new("escape", Dismiss, c),
         KeyBinding::new("tab", CompleteCommand, c),
+        #[cfg(not(windows))]
         KeyBinding::new("ctrl-n", NextCommand, c),
+        #[cfg(not(windows))]
         KeyBinding::new("ctrl-p", PreviousCommand, c),
     ]);
 }
@@ -395,15 +410,15 @@ impl EnabledEfforts {
 /// `composer.mode.local.reasoning.*.label`.
 pub fn effort_label(effort: &str) -> &str {
     match effort {
-        "none" => "None",
-        "minimal" => "Minimal",
-        "low" => "Light",
-        "medium" => "Medium",
-        "high" => "High",
-        "xhigh" => "Extra High",
-        "max" => "Max",
-        "ultra" => "Ultra",
-        "persistent" => "Persistent",
+        "none" => crate::ja::tr("None"),
+        "minimal" => crate::ja::tr("Minimal"),
+        "low" => crate::ja::tr("Light"),
+        "medium" => crate::ja::tr("Medium"),
+        "high" => crate::ja::tr("High"),
+        "xhigh" => crate::ja::tr("Extra High"),
+        "max" => crate::ja::tr("Max"),
+        "ultra" => crate::ja::tr("Ultra"),
+        "persistent" => crate::ja::tr("Persistent"),
         other => other,
     }
 }
@@ -2151,14 +2166,26 @@ impl Composer {
                         .items_center()
                         .gap(px(4.))
                         .child(icon("queue-steer", 14., t.text_tertiary))
-                        .child(text("Steer", 13., 18., 430., t.text_tertiary))
+                        .child(text(
+                            crate::ja::tr("Steer"),
+                            13.,
+                            18.,
+                            430.,
+                            t.text_tertiary,
+                        ))
                         .into_any_element(),
                     QueueAction::Retry(_) => div()
                         .flex()
                         .items_center()
                         .gap(px(4.))
                         .child(icon("diff-refresh", 14., t.text_tertiary))
-                        .child(text("Retry", 13., 18., 430., t.text_tertiary))
+                        .child(text(
+                            crate::ja::tr("Retry"),
+                            13.,
+                            18.,
+                            430.,
+                            t.text_tertiary,
+                        ))
                         .into_any_element(),
                     QueueAction::Resume => div()
                         .flex()
@@ -2249,7 +2276,7 @@ impl Composer {
     /// The empty editor's text (`Work with Codex` under a thread, also while a turn runs:
     /// `Working…` belongs to the original's compact floating composer only).
     pub fn placeholder(&self) -> &str {
-        &self.placeholder
+        crate::ja::tr(&self.placeholder)
     }
 
     /// Whether the Home utility bar above this card hides its chip labels.
@@ -3619,7 +3646,7 @@ impl Render for Composer {
                 card.key_context(KEY_CONTEXT)
                     .role(gpui::Role::TextInput)
                     .aria_label("Chat")
-                    .aria_placeholder(self.placeholder.clone())
+                    .aria_placeholder(crate::ja::label(self.placeholder.clone()))
                     .aria_value(self.content.clone())
                     .h(px(40.))
                     .px(px(6.))
@@ -3675,7 +3702,7 @@ impl Render for Composer {
                             .unwrap_or(&self.placeholder)
                             .clone(),
                     )
-                    .aria_placeholder(self.placeholder.clone())
+                    .aria_placeholder(crate::ja::label(self.placeholder.clone()))
                     .when(!self.secret, |d| d.aria_value(self.content.clone()))
                     .px(px(1.))
                     .when(multiline, |d| {
@@ -3724,7 +3751,7 @@ impl Render for Composer {
                         .clone()
                         .unwrap_or(self.placeholder.clone()),
                 )
-                .aria_placeholder(self.placeholder.clone())
+                .aria_placeholder(crate::ja::label(self.placeholder.clone()))
                 .aria_value(self.content.clone())
                 .when(!inline, |d| {
                     d.p(px(1.)).child(shapes::decoration(shapes::Decoration {
@@ -3747,7 +3774,7 @@ impl Render for Composer {
             return div().w_full().child(
                 card.key_context(KEY_CONTEXT)
                     .role(gpui::Role::TextInput)
-                    .aria_label(self.placeholder.clone())
+                    .aria_label(crate::ja::label(self.placeholder.clone()))
                     .aria_value(self.content.clone())
                     .h(self.editor_line_height())
                     .overflow_hidden()
@@ -3937,7 +3964,7 @@ impl Render for Composer {
                             .unwrap_or(&self.placeholder)
                             .clone(),
                     )
-                    .aria_placeholder(self.placeholder.clone())
+                    .aria_placeholder(crate::ja::label(self.placeholder.clone()))
                     .when(!self.secret, |d| d.aria_value(self.content.clone()))
                     .child(
                         self.editor(cx)
@@ -4040,7 +4067,7 @@ impl Render for Composer {
                                     .h(px(28.))
                                     .px(px(10.))
                                     .role(gpui::Role::Button)
-                                    .aria_label("Cancel")
+                                    .aria_label(crate::ja::tr("Cancel"))
                                     .focusable()
                                     .tab_index(0)
                                     .focus_visible(|s| {
@@ -4049,7 +4076,7 @@ impl Render for Composer {
                                     .rounded(px(6.))
                                     .border_1()
                                     .border_color(t.border)
-                                    .child(text("Cancel", 13., 26., 400., t.text))
+                                    .child(text(crate::ja::tr("Cancel"), 13., 26., 400., t.text))
                                     .when(!self.edit_pending, |d| {
                                         d.on_click(move |_, window, cx| cancel(window, cx))
                                     }),
@@ -4060,7 +4087,7 @@ impl Render for Composer {
                                     .h(px(28.))
                                     .px(px(10.))
                                     .role(gpui::Role::Button)
-                                    .aria_label("Send")
+                                    .aria_label(crate::ja::tr("Send"))
                                     .focusable()
                                     .tab_index(0)
                                     .focus_visible(|s| {
@@ -4069,7 +4096,13 @@ impl Render for Composer {
                                     .rounded(px(6.))
                                     .bg(t.text)
                                     .opacity(if enabled { 1. } else { 0.4 })
-                                    .child(text("Send", 13., 28., 400., t.surface_elevated))
+                                    .child(text(
+                                        crate::ja::tr("Send"),
+                                        13.,
+                                        28.,
+                                        400.,
+                                        t.surface_elevated,
+                                    ))
                                     .when(enabled, |d| {
                                         d.on_click(cx.listener(|this, _, window, cx| {
                                             this.submit(&Submit, window, cx)
