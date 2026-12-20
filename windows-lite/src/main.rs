@@ -1,3 +1,4 @@
+mod background;
 mod chat_tools;
 mod engine;
 mod idle;
@@ -60,6 +61,7 @@ fn serve() -> io::Result<()> {
     let cli = engine::choose()?;
     let mut command = Command::new(cli);
     command.arg("app-server");
+    background::apply(&mut command);
     if let Some((node, entry)) = kiro::cached_server() {
         for (name, value) in [
             ("command", json!(node)),
