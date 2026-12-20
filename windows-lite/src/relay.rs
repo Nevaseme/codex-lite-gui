@@ -386,9 +386,9 @@ impl Hub {
             return true;
         }
         if matches!(v["method"].as_str(), Some("thread/start" | "thread/resume"))
-            && (v["params"].get("liteFirebase").is_some() || v["params"].get("litePlugins").is_some())
+            && v["params"].is_object()
         {
-            self.plugins.configure(&mut v["params"]);
+            self.plugins.prepare(&mut v["params"]);
         }
         let mut opening_tools = None;
         if v["method"] == "thread/resume" && v["params"].get("liteToolCatalog").is_some() {

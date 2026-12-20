@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-const FIREBASE: &str = "firebase@openai-curated-remote";
+pub(crate) const FIREBASE: &str = "firebase@openai-curated-remote";
 const SERVER: &str = "mcp_servers.firebase";
 const VERSION: &str = "16.0.1";
 
@@ -133,6 +133,20 @@ impl Policy {
             }
         }
         policy
+    }
+
+    pub(crate) fn prepare(&self, params: &mut Value) {
+        if let Some(map) = params.as_object_mut() {
+            let internal = map.remove("litePluginProbe") == Some(Value::Bool(true));
+            if !internal && (!self.demand.is_empty() || self.firebase.is_some()) {
+                let mut names: Vec<_> = self.demand.iter().map(String::as_str).collect();
+                if self.firebase.is_some() {
+                    names.push(FIREBASE);
+                }
+                crate::plugin_tools::register(params, names, self.firebase.is_some());
+            }
+        }
+        self.configure(params);
     }
 
     pub(crate) fn configure(&self, params: &mut Value) {

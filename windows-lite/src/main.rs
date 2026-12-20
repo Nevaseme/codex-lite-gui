@@ -7,6 +7,7 @@ mod lifecycle;
 mod mobile;
 #[path = "../plugin_modes.rs"]
 mod plugin_modes;
+mod plugin_tools;
 mod plugins;
 mod relay;
 #[path = "../shared.rs"]
@@ -262,6 +263,9 @@ fn main() -> io::Result<()> {
         println!("{}", engine.display());
         Command::new(engine).arg("--version").status()?;
         return Ok(());
+    }
+    if a.get(1).map(String::as_str) == Some("--plugin-tools") {
+        return plugin_tools::serve();
     }
     if a.get(1).map(String::as_str) == Some("--chat-tools") {
         return chat_tools::serve();

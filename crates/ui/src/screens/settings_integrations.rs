@@ -1059,6 +1059,12 @@ impl Manager {
         if plugins.is_empty() {
             return message("No plugins found", None, t);
         }
+        let mut counts = BTreeMap::new();
+        for installed in self::plugins(value) {
+            if let Some((name, _)) = installed["id"].as_str().and_then(|id| id.split_once('@')) {
+                *counts.entry(name.to_ascii_lowercase()).or_insert(0usize) += 1;
+            }
+        }
         let rows = plugins.into_iter().map(|plugin| {
             let name = plugin_name(plugin).to_owned();
             let enabled = plugin["enabled"] == true;
@@ -1139,7 +1145,12 @@ impl Manager {
                         .gap(px(2.))
                         .child(text(name.clone(), 14., 21., 500., t.text).truncate())
                         .when_some(local_modes, |d, modes| {
-                            let tag = id.split('@').next().unwrap_or_default();
+                            let short = id.split('@').next().unwrap_or_default();
+                            let tag = if counts.get(&short.to_ascii_lowercase()).copied().unwrap_or(0) > 1 {
+                                id.as_str()
+                            } else {
+                                short
+                            };
                             let description = plugin["interface"]["shortDescription"]
                                 .as_str().filter(|s| !s.is_empty()).unwrap_or(&id);
                             let hint = if modes[id.as_str()] == "demand" {
@@ -1176,10 +1187,10 @@ impl Manager {
         let body = if state.lite_plugin_modes.is_some() {
             let (title, hint) = if crate::ja::enabled() {
                 ("Lite のプラグイン起動設定",
-                 "変更は Lite を完全終了して開き直すと反映されます。必要時のみ起動するには、新しい会話の先頭で @名前 を指定します。公式版の設定は変更しません。")
+                 "「必要時のみ起動」では、AI が必要なときに呼び出します。新しい会話の先頭で @名前 を指定することもできます。変更は Lite の完全終了後、次回起動時に反映されます。")
             } else {
                 ("Plugin startup in Lite",
-                 "Fully quit and reopen Lite to apply changes. Start a new chat with @name to load an on-demand plugin. Official Codex settings stay unchanged.")
+                 "On-demand plugins can be called by the AI when needed. You can also start a new chat with @name. Fully quit and reopen Lite to apply changes.")
             };
             body.child(
                 div().flex().flex_col().gap(px(4.)).px(px(8.)).pb(px(8.))

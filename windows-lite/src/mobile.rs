@@ -362,8 +362,12 @@ pub(crate) struct Rpc {
 }
 impl Rpc {
     pub(crate) fn open() -> io::Result<Self> {
-        let s = UnixStream::connect(shared::socket()?)?;
-        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        Self::connect(&shared::socket()?, Duration::from_secs(10))
+    }
+    pub(crate) fn connect(path: &Path, timeout: Duration) -> io::Result<Self> {
+        let s = UnixStream::connect(path)?;
+        s.set_read_timeout(Some(timeout))?;
+        s.set_write_timeout(Some(timeout))?;
         let mut rpc = Self {
             conn: BufReader::new(s),
             next: 0,
