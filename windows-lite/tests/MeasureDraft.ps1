@@ -7,6 +7,7 @@ param([Parameter(Mandatory)][string]$Build,
       [ValidateRange(1,3)][int]$Cycles=1,
       [switch]$DraftOnly,
       [switch]$CheckLaunchers,
+      [switch]$CheckDormantPlugins,
       [switch]$WithoutCompatibilityTools,
       [ValidateRange(8,180)][int]$IdleSeconds=20,
       [ValidateRange(10,600)][int]$ObserveSeconds=90)
@@ -26,6 +27,7 @@ $dest=New-Item -Type Directory -Path (Join-Path "$PSScriptRoot/../../target/meas
 $env:APPDATA="$root/app"
 [void](New-Item -Type Directory -Path $env:APPDATA)
 $seq=0
+$pluginStarts=@()
 $socket=$null
 function Get-OwnerState {& $agent status 2>$null|ConvertFrom-Json -AsHashtable}
 function Send-Frame([string]$method,$values) {
@@ -40,6 +42,10 @@ function Invoke-MeasureRpc([string]$method,$values) {
         $packet=$line|ConvertFrom-Json -AsHashtable -Depth 100
         if($packet.method -and $null -ne $packet.id){throw 'Unexpected request'}
         if($packet.method -eq 'turn/started'){throw 'Unexpected work'}
+        if($CheckDormantPlugins -and $packet.method -like '*startupStatus*' -and
+            $packet.params.status -eq 'starting' -and $packet.params.name -in 'firebase','xcodebuildmcp'){
+            $script:pluginStarts+=$packet.params.name
+        }
         if($packet.method -eq 'lite/threadReleased' -and $packet.params.threadId -eq $id){$script:released=$true}
     }until(!$packet.method -and $packet.id -eq $script:seq)
     if($packet.error){throw "$method error $($packet.error.code)"}
@@ -152,6 +158,13 @@ try {
         Start-Sleep -Seconds 4
         Save-Tree 'draft'
         if($CheckLaunchers){Start-Sleep -Seconds 8; Save-Tree 'steady'}
+        if($CheckDormantPlugins){
+            # Drain queued notifications without triggering an MCP inventory refresh.
+            $null=Invoke-MeasureRpc 'thread/loaded/list' @{}
+            $unexpected=@(Import-Csv "$dest/tree.csv" | Where-Object {$_.Family -in 'Firebase MCP','XcodeBuildMCP'})
+            if($pluginStarts.Count -or $unexpected.Count){throw 'Unexpected plugin activity during prewarm'}
+            Write-Host 'No Firebase or Xcode startup events or sampled launchers'
+        }
         if($DraftOnly){Write-Host "Resume $ms ms. Draft-only test."; break}
         while($timer.Elapsed.TotalSeconds -lt $IdleSeconds+4){Start-Sleep -Milliseconds 300}
         # An individual thread/read may reattach to the conversation. Only

@@ -9316,7 +9316,13 @@ async fn resume_params(
     id: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<Value> {
-    let (host, source, computer_use, needs_tools) = this.update(cx, |this, _| {
+    let (host, source, computer_use, needs_tools, firebase) = this.update(cx, |this, _| {
+        #[cfg(windows)]
+        let firebase = this.host_id == "local" && !this.bridge.is_acp()
+            && this.threads.iter().find(|t| t.id == id)
+                .is_some_and(|t| windows_lite::requests_firebase(&t.preview));
+        #[cfg(not(windows))]
+        let firebase = false;
         (
             this.host.clone(),
             this.automation_threads.contains(id).then_some("automation"),
@@ -9325,6 +9331,7 @@ async fn resume_params(
                 && this.legacy_tool_threads.contains(id)
                 && this.config["mcp_servers"]["codex_lite"].is_null()
                 && std::env::var_os("CODEX_LITE_NO_COMPAT_TOOLS").is_none(),
+            firebase,
         )
     })?;
     let thread_id = id.to_owned();
@@ -9339,6 +9346,9 @@ async fn resume_params(
     // This field is consumed only by our local relay, never persisted to a rollout.
     if needs_tools && source.is_none() {
         params["liteToolCatalog"] = json!(crate::browser::tools());
+    }
+    if firebase && source.is_none() {
+        params["liteFirebase"] = json!(true);
     }
     if let Some(config) = config {
         this.update_in(cx, |this, window, cx| this.listen_to_app_tools(window, cx))?;

@@ -5,6 +5,7 @@ mod idle;
 mod kiro;
 mod lifecycle;
 mod mobile;
+mod plugins;
 mod relay;
 #[path = "../shared.rs"]
 mod shared;
@@ -61,6 +62,7 @@ fn serve() -> io::Result<()> {
     let cli = engine::choose()?;
     let mut command = Command::new(cli);
     command.arg("app-server");
+    let firebase = plugins::apply(&mut command);
     background::apply(&mut command);
     if let Some((node, entry)) = kiro::cached_server() {
         for (name, value) in [
@@ -98,7 +100,9 @@ fn serve() -> io::Result<()> {
     });
     let init = json!({"id":0,"method":"initialize","params":{"clientInfo":{"name":"codex_lite","title":"Codex Lite","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}}});
     tx.send(init).unwrap();
-    let state = Arc::new(Mutex::new(relay::Hub::new(tx)));
+    let mut broker = relay::Hub::new(tx);
+    broker.firebase = firebase;
+    let state = Arc::new(Mutex::new(broker));
     let hub = state.clone();
     thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {

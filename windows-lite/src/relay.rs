@@ -98,6 +98,7 @@ struct Call {
     opening_tools: Option<Box<str>>,
 }
 pub struct Hub {
+    pub(crate) firebase: Option<Value>,
     pub(crate) tools: crate::chat_tools::Catalog,
     idle: crate::idle::Idle,
     input: SyncSender<Value>,
@@ -121,6 +122,7 @@ fn send(p: &Peer, v: &Value) -> bool {
 impl Hub {
     pub fn new(input: SyncSender<Value>) -> Self {
         Self {
+            firebase: None,
             tools: Default::default(),
             idle: Default::default(),
             input,
@@ -377,6 +379,11 @@ impl Hub {
             }
             return true;
         }
+        if matches!(v["method"].as_str(), Some("thread/start" | "thread/resume"))
+            && v["params"].get("liteFirebase").is_some()
+        {
+            crate::plugins::configure(&mut v["params"], self.firebase.as_ref());
+        }
         let mut opening_tools = None;
         if v["method"] == "thread/resume" && v["params"].get("liteToolCatalog").is_some() {
             let new = v["params"]["threadId"]
@@ -550,6 +557,25 @@ mod tests {
         h.incoming(json!({"id":0,"result":{}}));
         rx.recv().unwrap();
         (h, rx)
+    }
+    #[test]
+    fn firebase_scope_is_only_the_requested_start_or_resume() {
+        let (mut h, upstream) = server();
+        let _owner = client(&mut h, 1);
+        let config = json!({"command":"test","enabled":true});
+        for method in ["thread/start", "thread/resume"] {
+            for (available, requested) in [(false,true), (true,true), (true,false)] {
+                h.firebase = available.then(|| config.clone());
+                let mut params = json!({"config":{"mcp_servers.codex_lite":{"enabled":true}}});
+                if requested { params["liteFirebase"] = json!(true); }
+                assert!(h.request(1, json!({"id":1,"method":method,"params":params})));
+                let req = upstream.recv().unwrap();
+                assert!(req["params"].get("liteFirebase").is_none());
+                assert_eq!(req["params"]["config"]["mcp_servers.codex_lite"]["enabled"], true);
+                assert_eq!(req["params"]["config"]["mcp_servers.firebase"],
+                    if available && requested { config.clone() } else { Value::Null });
+            }
+        }
     }
     #[test]
     fn draft_never_reaches_cli_and_defers_unsubscribe() {

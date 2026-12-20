@@ -1,6 +1,9 @@
 //! Windows session and shell integration. The tray belongs to the GUI, never to the daemon.
 #[path = "../../../windows-lite/shared.rs"]
 mod shared;
+#[path = "../../../windows-lite/firebase_request.rs"]
+mod firebase_request;
+pub(crate) use firebase_request::requests_firebase;
 use bridge::{Bridge, Event};
 use gpui::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

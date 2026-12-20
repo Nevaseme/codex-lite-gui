@@ -674,6 +674,9 @@ impl Root {
         let section = self.new_chat_section.clone();
         let computer_use = computer_use_overrides(&self.config);
         let mode = self.shortcut_state.new_chat_mode;
+        #[cfg(windows)]
+        let firebase = self.host_id == "local" && !bridge.is_acp()
+            && !s.shell_command && crate::windows_lite::requests_firebase(&s.text);
         let host = self.host.clone();
         let hotkey_options = hotkey::start_options(self, cx);
         // No environment chosen: upload a local worktree snapshot instead.
@@ -745,6 +748,10 @@ impl Root {
                 params["config"] = config;
             }
             params["dynamicTools"] = json!(crate::browser::tools());
+            #[cfg(windows)]
+            if firebase {
+                params["liteFirebase"] = json!(true);
+            }
             if let Some(memory) = memory {
                 memory.apply(&mut params);
             }
