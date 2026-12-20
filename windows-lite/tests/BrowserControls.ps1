@@ -36,6 +36,7 @@ public class BrowserProbeWindow {
     delegate bool Handler(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(Handler fn, IntPtr l);
     [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h,out int pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int length);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int how);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect rect);
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int x,y,r,b; }
@@ -45,7 +46,11 @@ public class BrowserProbeWindow {
             int owner;
             GetWindowThreadProcessId(h,out owner);
             Rect r;
-            if(owner==pid && GetWindowRect(h,out r) && r.r-r.x>250 && r.b-r.y>200){
+            if(owner!=pid) return true;
+            // A console host can be created before the GPUI window. Never show it.
+            var cls=new System.Text.StringBuilder(128);
+            GetClassName(h,cls,cls.Capacity);
+            if(cls.ToString()=="Zed::Window" && GetWindowRect(h,out r) && r.r-r.x>250 && r.b-r.y>200){
                 ShowWindowAsync(h,4);
                 ok=true;
             }

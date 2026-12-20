@@ -576,6 +576,13 @@ impl BrowserTab {
         self.page.add_user_script(script)
     }
 
+    /// Keep the WebView2 PNG encoded when forwarding a full viewport to the model.
+    #[cfg(windows)]
+    pub fn viewport_base64(&self) -> impl Future<Output = anyhow::Result<String>> + use<> {
+        let pending = self.page.viewport_base64();
+        async move { pending?.recv().await? }
+    }
+
     /// Captures a PNG of a rectangle in page-viewport coordinates, not window coordinates.
     pub fn snapshot(
         &self,

@@ -65,16 +65,33 @@ impl Document {
         Ok(serde_json::from_str(&raw)?)
     }
     async fn isolated(&self) -> Result<i64> {
+        self.check()?;
+        if let Some(id) = self.controls.client_world.get() {
+            return Ok(id);
+        }
         let tree = self.command("Page.getFrameTree", json!({})).await?;
         let frame = &tree["frameTree"]["frame"];
         let id = frame["id"].as_str().context("メインフレームがありません")?;
-        self.command(
+        let id = self.command(
             "Page.createIsolatedWorld",
             json!({"frameId":id,"worldName":WORLD}),
         )
         .await?["executionContextId"]
             .as_i64()
-            .context("ブラウザーを初期化できません")
+            .context("ブラウザーを初期化できません")?;
+        self.controls.client_world.set(Some(id));
+        Ok(id)
+    }
+
+    async fn viewport_png(&self) -> Result<String> {
+        let mut result = self.command("Page.captureScreenshot", json!({
+            "format": "png", "captureBeyondViewport": false, "fromSurface": true
+        })).await?;
+        let Value::String(data) = result["data"].take() else {
+            anyhow::bail!("画像の取得に失敗しました")
+        };
+        ensure!(data.len() <= 32 * 1024 * 1024, "画像が大きすぎます");
+        Ok(data)
     }
     async fn run(&self, context: i64, expression: String) -> Result<String> {
         let value = self
@@ -118,6 +135,7 @@ pub(super) struct Controls {
     pending: RefCell<Option<Deferred>>,
     mode: Cell<(u32, u8)>,
     revision: Cell<u64>,
+    client_world: Cell<Option<i64>>,
     annotation_context: Cell<Option<i64>>,
     receiver: RefCell<Option<ICoreWebView2DevToolsProtocolEventReceiver>>,
 }
@@ -127,6 +145,7 @@ impl Controls {
         self.pending.borrow_mut().take();
     }
     pub(super) fn reset(&self) {
+        self.client_world.set(None);
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.revision.set(self.revision.get().wrapping_add(1));
         self.annotation_context.set(None);
@@ -289,7 +308,12 @@ impl WebPage {
                 let result = async {
                     let id = doc.isolated().await?;
                     ensure!(!tx.is_closed(), "操作を中止しました");
-                    doc.run(id, script).await
+                    let result = doc.run(id, script).await;
+                    // Never retry a side effect. Recreate the world on the next call.
+                    if result.is_err() && doc.epoch == doc.controls.epoch.get() {
+                        doc.controls.client_world.set(None);
+                    }
+                    result
                 }
                 .await;
                 let _ = tx.try_send(result);
@@ -349,6 +373,17 @@ impl WebPage {
             .detach();
     }
 
+    pub(in crate::browser::page) fn viewport_base64(&self) -> Result<Receiver<Result<String>>> {
+        let doc = self.document()?;
+        let (tx, rx) = async_channel::bounded(1);
+        self.app.spawn(async move |_| {
+            if !tx.is_closed() {
+                let _ = tx.try_send(doc.viewport_png().await);
+            }
+        }).detach();
+        Ok(rx)
+    }
+
     pub(in crate::browser::page) fn snapshot(
         &self,
         region: Bounds<Pixels>,
@@ -366,9 +401,7 @@ impl WebPage {
         self.app.spawn(async move |cx|{
             let result=async {
                 // Viewport capture only, never the desktop or adjacent tabs.
-                let mut result=doc.command("Page.captureScreenshot",json!({"format":"png","captureBeyondViewport":false,"fromSurface":true})).await?;
-                let Value::String(data)=result["data"].take() else {anyhow::bail!("画像の取得に失敗しました")};
-                ensure!(data.len()<=32*1024*1024,"画像が大きすぎます");
+                let data = doc.viewport_png().await?;
                 let png=cx.background_executor().spawn(async move {
                     let png=base64::engine::general_purpose::STANDARD.decode(data)?;
                     if x==0. && y==0. && rw==w && rh==h {return Ok::<_,anyhow::Error>(png)}

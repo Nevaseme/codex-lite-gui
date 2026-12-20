@@ -10,13 +10,39 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, mpsc};
 use std::{
     env, fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     os::windows::process::CommandExt,
     process::{Command, Stdio},
     thread,
     time::Duration,
 };
 use uds_windows::{UnixListener, UnixStream};
+
+// Write one complete JSONL message before the CLI can be expected to reply.
+// Normal calls share the buffer. Long strings (including PNG data URLs) go
+// straight to the pipe, without allocating an extra frame-sized Vec.
+fn write_frame(writer: &mut impl Write, frame: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *writer, frame)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+#[test]
+fn streams_large_images_and_flushes_small_frames() {
+    let image = json!({"result":{"data":"a".repeat(128 * 1024)}});
+    let next = json!({"id":2, "text":"次の\n操作"});
+    let mut out = BufWriter::with_capacity(4096, Vec::new());
+    write_frame(&mut out, &image).unwrap();
+    assert_eq!(out.get_ref().last(), Some(&b'\n'));
+    write_frame(&mut out, &next).unwrap();
+    let lines: Vec<Value> = out
+        .get_ref()
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    assert_eq!(lines, [image, next]);
+}
 
 fn serve() -> io::Result<()> {
     let path = shared::socket()?;
@@ -56,17 +82,12 @@ fn serve() -> io::Result<()> {
             return Err(e);
         }
     };
-    let mut input = child.stdin.take().unwrap();
+    let mut input = BufWriter::with_capacity(16 * 1024, child.stdin.take().unwrap());
     let output = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::sync_channel::<Value>(128);
     thread::spawn(move || {
         for v in rx {
-            // ChildStdin is unbuffered. Coalesce small JSON writes into one frame.
-            let Ok(mut data) = serde_json::to_vec(&v) else {
-                break;
-            };
-            data.push(b'\n');
-            if input.write_all(&data).is_err() {
+            if write_frame(&mut input, &v).is_err() {
                 break;
             }
         }

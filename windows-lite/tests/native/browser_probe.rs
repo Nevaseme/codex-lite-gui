@@ -1,4 +1,5 @@
 //! Local-only, interactive WebView2 regression. Run through BrowserControls.ps1.
+#![windows_subsystem = "windows"]
 use gpui::{AppContext as _, Bounds, WindowOptions, point, px, size};
 use std::{
     io::{Read, Write},
@@ -21,7 +22,7 @@ fn main() {
                 let body = if file {
                     "fixture"
                 } else {
-                    r#"<!doctype html><meta charset="utf-8"><title>Local browser test</title><body style="background:#102f58;color:white"><h1>fixture</h1><input id="field"><button onclick="document.title=document.querySelector('input').value">Go</button><a href="/dl" download>Download</a></body>"#
+                    r#"<!doctype html><meta charset="utf-8"><title>Local browser test</title><body style="background:#102f58;color:white"><h1>fixture</h1><input id="field"><button onclick="document.title=document.querySelector('input').value">Go</button><a href="/dl" download>Download</a><select><option>Blue</option><option>Green</option></select><input type="password" id="secret"><button hidden>Hidden</button><div style="height:180vh"></div><button>End</button></body>"#
                 };
                 let headers = if file {
                     "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=Lite-local-probe.txt"
@@ -110,12 +111,27 @@ fn setup(url: String, win: &mut gpui::Window, cx: &mut gpui::Context<BrowserTab>
         let result = run("String(globalThis.secretProbe)", cx).await.unwrap();
         assert_eq!(result, "123");
         println!("PASS isolated world");
-        let result = run(
-            "document.querySelector('#field').value='Lite'; document.querySelector('button').click();document.title",
-            cx,
-        ).await.unwrap();
+        let op = |args: &str| format!("({})({args})", include_str!("../../../crates/app/src/browser_actions.js"));
+        let summary = run(&op("'inspect'"), cx).await.unwrap();
+        assert!(summary.contains("@1.1 text field") && summary.contains("@1.2 button Go"), "{summary}");
+        assert!(!summary.contains("Hidden") && !summary.contains("secret"));
+        assert!(run(&op("'type','#secret','bad'"), cx).await.is_err());
+        assert!(run(&op("'click','button'"), cx).await.is_err());
+        assert!(run(&op("'click','a'"), cx).await.is_err());
+        run(&op("'type','@1.1','Lite'"), cx).await.unwrap();
+        run(&op("'click','@1.2'"), cx).await.unwrap();
+        run(&op("'select','@1.3','Green'"),cx).await.unwrap();
+        assert_eq!(run("document.querySelector('select').value",cx).await.unwrap(), "Green");
+        assert!(run(&op("'scroll','','bottom'"), cx).await.unwrap().contains("button End"));
+        run(&op("'scroll','','top'"), cx).await.unwrap();
+        assert!(run(&op("'click','@1.2'"), cx).await.is_err());
+        println!("PASS native control discovery, handles, stale/hidden/secret rejection, select, scroll ({} bytes)", summary.len());
+        let result = run("document.title", cx).await.unwrap();
         assert_eq!(result, "Lite");
         println!("PASS click and type");
+        let image = tab.read_with(cx, |t, _| t.viewport_base64()).unwrap().await.unwrap();
+        assert!(image.starts_with("iVBORw0KGgo"));
+        println!("PASS direct PNG to model ({} encoded bytes)", image.len());
         let png = tab
             .read_with(cx, |t, _| {
                 t.snapshot(Bounds::new(point(px(8.), px(8.)), size(px(80.), px(45.))))

@@ -180,6 +180,14 @@ impl Page {
         }
     }
 
+    #[cfg(windows)]
+    pub fn viewport_base64(&self) -> anyhow::Result<async_channel::Receiver<anyhow::Result<String>>> {
+        match self {
+            Self::Native(page) => page.viewport_base64(),
+            Self::Detached(_) => anyhow::bail!("There is no native browser page"),
+        }
+    }
+
     pub fn snapshot(
         &self,
         region: Bounds<Pixels>,

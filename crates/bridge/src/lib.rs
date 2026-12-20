@@ -525,7 +525,15 @@ impl Bridge {
 
     /// Answers a server [`Event::Request`].
     pub fn respond(&self, id: Value, result: impl Serialize) -> Result<()> {
-        self.write(json!({ "id": id, "result": serde_json::to_value(result)? }))
+        self.respond_value(id, serde_json::to_value(result)?)
+    }
+
+    /// Move large tool results (especially PNG data URLs) into the envelope once.
+    pub fn respond_value(&self, id: Value, result: Value) -> Result<()> {
+        let mut packet = json!({});
+        packet["id"] = id;
+        packet["result"] = result;
+        self.write(packet)
     }
 
     /// Answers a server request with a JSON-RPC error so the server does not wait for it.

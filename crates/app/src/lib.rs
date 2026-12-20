@@ -12,6 +12,8 @@ mod artifact_sessions;
 #[cfg(target_os = "macos")]
 pub use artifact_sessions::ArtifactSessionHost;
 mod browser;
+#[cfg(windows)]
+mod windows_tools;
 mod browser_site_annotation;
 mod browsing_history;
 mod chatgpt;
@@ -8748,6 +8750,10 @@ impl Root {
                 _ => {}
             },
             Event::Request { id, method, params } => {
+                #[cfg(windows)]
+                if method == "item/tool/call" && self.windows_tool_call(&id,&params,cx) {
+                    return;
+                }
                 if method == "item/tool/call" && self.browser_tool_call(&id, &params, cx) {
                     return;
                 }
