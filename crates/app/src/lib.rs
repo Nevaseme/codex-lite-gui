@@ -14,6 +14,8 @@ pub use artifact_sessions::ArtifactSessionHost;
 mod browser;
 #[cfg(windows)]
 mod windows_tools;
+#[cfg(windows)]
+pub use windows_tools::{LocalAnnotator, Node as ScreenNode, install_local_annotator};
 mod browser_site_annotation;
 mod browsing_history;
 mod chatgpt;
@@ -703,6 +705,10 @@ pub struct Root {
     /// The original backend's automation tags, omitted by the compact Thread DTO.
     automation_threads: HashSet<String>,
     legacy_tool_threads: HashSet<String>,
+    #[cfg(windows)]
+    windows_cache: windows_tools::Cache,
+    #[cfg(windows)]
+    windows_expiry: Option<Task<()>>,
     automation_card_results: HashMap<(String, String), Value>,
     queue_load: Option<Task<()>>,
     /// The routed thread whose queue the route last listed: a side panel change keeps it.
@@ -836,10 +842,8 @@ impl Root {
         settings_git::init(this.clone(), cx);
         let computer_use = this.clone();
         cx.set_global(ComputerUseState {
-            available: cfg!(target_os = "macos") && !bridge.is_acp(),
-            permission_guidance: Some(
-                "macOS controls Accessibility and Screen Recording access.".into(),
-            ),
+            available: cfg!(any(windows, target_os = "macos")) && !bridge.is_acp(),
+            permission_guidance: cfg!(target_os = "macos").then(|| "macOS controls Accessibility and Screen Recording access.".into()),
             dispatch: Some(Arc::new(move |action, cx| {
                 computer_use
                     .update(cx, |root, cx| root.computer_use_action(action, cx))
@@ -1292,6 +1296,10 @@ impl Root {
             loaded: HashSet::new(),
             automation_threads: HashSet::new(),
             legacy_tool_threads: HashSet::new(),
+            #[cfg(windows)]
+            windows_cache: Default::default(),
+            #[cfg(windows)]
+            windows_expiry: None,
             automation_card_results: HashMap::new(),
             queue_load: None,
             queue_listed: None,
@@ -1857,6 +1865,8 @@ impl Root {
         hotkey::policy::refresh(self, cx);
         self.automation_threads.clear();
         self.legacy_tool_threads.clear();
+        #[cfg(windows)]
+        self.reset_windows_access(cx);
         self.suggested_threads.clear();
         self.automation_card_results.clear();
         self.app_tool_events = None;
@@ -5094,6 +5104,8 @@ impl Root {
                         this.loaded.clear();
                         this.automation_threads.clear();
                         this.legacy_tool_threads.clear();
+                        #[cfg(windows)]
+                        this.reset_windows_access(cx);
                         this.automation_card_results.clear();
                         this.approvals.clear();
                         this.new_chat_section = None;
@@ -7410,6 +7422,32 @@ impl Root {
         self.toaster.read(cx).titles()
     }
 
+    #[cfg(windows)]
+    fn load_computer_use(&self, cx: &mut Context<Self>) {
+        use ui::screens::computer_use::BrowserFamily;
+        if cx.global::<ComputerUseState>().pending { return; }
+        self.windows_settings(cx);
+        // Browser discovery only needs these flags, not the entire settings store.
+        let mut settings = serde_json::Map::new();
+        if let Some(host) = cx.try_global::<host_settings::Settings>() {
+            let values = host.read_all();
+            for family in [BrowserFamily::Chrome, BrowserFamily::Edge] {
+                let k = family.setting_key();
+                if let Some(v) = values.get(k) { settings.insert(k.into(), v.clone()); }
+            }
+        }
+        cx.update_global::<ComputerUseState, _>(|state, _| state.pending = true);
+        let read = cx.background_spawn(async move { computer_use_browser::current_controls(&settings) });
+        cx.spawn(async move |_, cx| {
+            let browsers = read.await;
+            cx.update_global::<ComputerUseState, _>(|state, _| {
+                state.pending = false;
+                state.browsers = browsers;
+            });
+        }).detach();
+    }
+
+    #[cfg(not(windows))]
     fn load_computer_use(&self, cx: &mut Context<Self>) {
         if cx.global::<ComputerUseState>().pending {
             return;
@@ -7509,6 +7547,8 @@ impl Root {
     }
 
     fn computer_use_action(&mut self, action: ComputerUseAction, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.windows_setting_action(&action,cx) { return; }
         if matches!(action, ComputerUseAction::Refresh) {
             self.load_computer_use(cx);
             return;
@@ -7569,6 +7609,8 @@ impl Root {
             });
             return;
         }
+        #[cfg(windows)]
+        let office_change = matches!(action, ComputerUseAction::SetOfficeEnabled(_));
         let reload = matches!(
             action,
             ComputerUseAction::Install | ComputerUseAction::SetEnabled(_)
@@ -7666,6 +7708,8 @@ impl Root {
                     this.refresh_config_globals(cx);
                 }
                 if success {
+                    #[cfg(windows)]
+                    if office_change { this.load_settings_integrations(cx); }
                     this.load_computer_use(cx);
                 }
             })

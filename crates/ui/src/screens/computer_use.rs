@@ -228,6 +228,7 @@ pub struct ComputerUseState {
     pub sound: Option<SoundMode>,
     pub office: Vec<OfficeControl>,
     pub browsers: Vec<BrowserControl>,
+    pub windows_background: Option<bool>,
     pub pending: bool,
     pub error: Option<String>,
     pub permission_guidance: Option<String>,
@@ -334,59 +335,66 @@ impl ComputerUse {
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         let t = cx.theme().clone();
-        let mut rows = match &state.plugin {
-            Load::Loading => vec![message("Loading plugins…", &t)],
-            Load::Failed(error) => vec![row(
-                error.clone(),
-                None,
-                None,
-                self.action(
-                    "retry-computer-use",
-                    "Retry",
-                    ComputerUseAction::Refresh,
-                    state.pending,
-                    window,
-                    cx,
-                ),
-                &t,
-            )],
-            Load::Ready(Some(plugin)) if state.available => {
-                let control = if plugin.installed {
-                    let enabled = plugin.enabled;
-                    let disabled = state.pending;
-                    let handle = focus::handle("computer-use-enabled", 0, window, cx);
-                    focus::ring(
-                        switch("computer-use-enabled", enabled, disabled, &t),
-                        &handle,
-                        px(10.),
-                        px(2.),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !disabled {
-                            this.dispatch(ComputerUseAction::SetEnabled(!enabled), cx);
-                        }
-                    }))
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                        if !disabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.dispatch(ComputerUseAction::SetEnabled(!enabled), cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .into_any_element()
-                } else {
+        let mut rows =
+            match &state.plugin {
+                Load::Loading => vec![message("Loading plugins…", &t)],
+                Load::Failed(error) => vec![row(
+                    error.clone(),
+                    None,
+                    None,
                     self.action(
-                        "install-computer-use",
-                        "Install",
-                        ComputerUseAction::Install,
+                        "retry-computer-use",
+                        "Retry",
+                        ComputerUseAction::Refresh,
                         state.pending,
                         window,
                         cx,
-                    )
-                };
-                vec![row(
-                    "Any App",
-                    Some("Let ChatGPT control apps on your computer".into()),
+                    ),
+                    &t,
+                )],
+                Load::Ready(Some(plugin)) if state.available => {
+                    let control = if plugin.installed {
+                        let enabled = plugin.enabled;
+                        let disabled = state.pending;
+                        let handle = focus::handle("computer-use-enabled", 0, window, cx);
+                        focus::ring(
+                            switch("computer-use-enabled", enabled, disabled, &t),
+                            &handle,
+                            px(10.),
+                            px(2.),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !disabled {
+                                this.dispatch(ComputerUseAction::SetEnabled(!enabled), cx);
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                            if !disabled
+                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                this.dispatch(ComputerUseAction::SetEnabled(!enabled), cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .into_any_element()
+                    } else {
+                        self.action(
+                            "install-computer-use",
+                            "Install",
+                            ComputerUseAction::Install,
+                            state.pending,
+                            window,
+                            cx,
+                        )
+                    };
+                    vec![row(
+                    if cfg!(windows) { "Windows アプリの操作" } else { "Any App" },
+                    Some(if cfg!(windows) {
+                        "Lite 内蔵の画面読み取りと操作を使う。入力やクリックは毎回確認します。"
+                    } else {
+                        "Let ChatGPT control apps on your computer"
+                    }.into()),
                     Some(
                         div()
                             .size(px(40.))
@@ -410,9 +418,16 @@ impl ComputerUse {
                     control,
                     &t,
                 )]
-            }
-            Load::Ready(_) => Vec::new(),
-        };
+                }
+                Load::Ready(_) => Vec::new(),
+            };
+        if let Some(active) = state.windows_background {
+            rows.push(message(if active {
+                "Windows Background は MCP で有効です。上のスイッチとは別に、MCP サーバー設定から変更できます。"
+            } else {
+                "Windows Background は MCP で無効です。"
+            }, &t));
+        }
         if matches!(state.plugin, Load::Ready(_)) {
             for browser in &state.browsers {
                 rows.push(self.browser_control_row(browser, state, window, cx));
@@ -616,7 +631,14 @@ impl ComputerUse {
         match &state.approvals {
             Load::Loading => vec![message("Loading allowed apps…", &t)],
             Load::Failed(_) => vec![message("Unable to load allowed apps.", &t)],
-            Load::Ready(apps) if apps.is_empty() => vec![message("None yet", &t)],
+            Load::Ready(apps) if apps.is_empty() => vec![message(
+                if cfg!(windows) {
+                    "許可中のウィンドウはありません"
+                } else {
+                    "None yet"
+                },
+                &t,
+            )],
             Load::Ready(apps) => apps
                 .iter()
                 .map(|app| {
@@ -858,17 +880,22 @@ impl ComputerUse {
                         .flex_col()
                         .gap(px(16.))
                         .child(text(
-                            format!("Remove “{}” from always allowed apps?", app.display_name),
+                            if cfg!(windows) {
+                                format!("「{}」の読み取り許可を取り消しますか？", app.display_name)
+                            } else {
+                                format!("Remove “{}” from always allowed apps?", app.display_name)
+                            },
                             18.,
                             24.,
                             600.,
                             t.text,
                         ).whitespace_normal())
                         .child(text(
-                            format!(
-                                "ChatGPT will ask to use “{}” in the next computer use session.",
-                                app.display_name
-                            ),
+                            if cfg!(windows) {
+                                "次に読み取るときは、もう一度確認します。".to_owned()
+                            } else {
+                                format!("ChatGPT will ask to use “{}” in the next computer use session.", app.display_name)
+                            },
                             14.,
                             20.,
                             430.,
@@ -913,7 +940,7 @@ impl Render for ComputerUse {
             Some(browser) => self.browser_detail(browser, &state, window, cx),
             None => self.control(&state, window, cx),
         };
-        let locked = (state.available && overview)
+        let locked = (!cfg!(windows) && state.available && overview)
             .then(|| {
                 crate::screens::computer_use_native::locked_use_row(window, cx).map(|row| {
                     card(vec![row], self.composited.then_some(&self.layer), &t).mt(px(6.))
@@ -959,7 +986,11 @@ impl Render for ComputerUse {
             ),
             None => (
                 "Computer use",
-                "Manage how ChatGPT uses other applications on your computer",
+                if cfg!(windows) {
+                    "Lite の読み取り許可は、選んだ会話とウィンドウだけに適用されます。"
+                } else {
+                    "Manage how ChatGPT uses other applications on your computer"
+                },
             ),
         };
         let view = cx.entity().downgrade();
@@ -1055,7 +1086,11 @@ impl Render for ComputerUse {
                             .children(state.error.as_ref().map(|error| message(error.clone(), &t)))
                             .children(approvals.map(|rows| {
                                 group(
-                                    "Always-allowed apps",
+                                    if cfg!(windows) {
+                                        "読み取りを許可したウィンドウ（最大5分）"
+                                    } else {
+                                        "Always-allowed apps"
+                                    },
                                     rows,
                                     self.composited.then_some(&self.layer),
                                     &t,

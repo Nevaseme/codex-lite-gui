@@ -19,8 +19,8 @@
         return clean(e.getAttribute('aria-label') || e.labels?.[0]?.innerText ||
             e.placeholder || (e.matches(buttons) ? e.innerText : '') || e.title || e.name || e.id);
     }
-    function identity(e) {
-        return [e.tagName, e.type, label(e), e.href || '', e.id, e.name].join('\n');
+    function identity(e, name = label(e)) {
+        return [e.tagName, e.type, name, e.href || '', e.id, e.name].join('\n');
     }
     const state = globalThis.__liteHandles ??= {items: new Map(), revision: 0};
     function inView(e) {
@@ -79,34 +79,55 @@
     }
     if (action === 'read') return pageText(value,false);
     if (action === 'wait') return pageText(value,true);
-    function inspect(needle='') {
-        state.items.clear();
-        const prefix = '@' + (++state.revision) + '.';
+    function inspect(needle='', diff=false) {
+        const items = new Map();
+        // Keep refs only if this is the same connected DOM, in the same order.
+        let reuse = diff && state.full && !!state.lines;
+        const prefix = '@' + (state.revision + 1) + '.';
         const lines = [clean(document.title), 'scroll ' + Math.round(scrollY) + '/' +
             Math.max(0, document.documentElement.scrollHeight - innerHeight)];
         let size = 0, scanned = 0;
         scan: for (const root of roots()) for (const e of root.querySelectorAll(controls)) {
-            if (++scanned > 512 || size >= 2300 || state.items.size >= 40) {
+            if (++scanned > 512 || size >= 2300 || items.size >= 40) {
                 lines.push('… use find or read_page'); break scan;
             }
-            if (!visible(e) || e.matches(':disabled,[aria-disabled=true]') || !allowedLink(e)) continue;
-            if (!inView(e) || (needle && !label(e).toLowerCase().includes(needle))) continue;
-            const id = prefix + (state.items.size + 1);
+            if (e.matches(':disabled,[aria-disabled=true]') || !allowedLink(e) || !inView(e)) continue;
+            const name = label(e);
+            if (needle && !name.toLowerCase().includes(needle)) continue;
+            const id = prefix + (items.size + 1);
             const type = e.matches('a') ? 'link' : e.matches('button,[role=button],input[type=submit]') ? 'button' : e.type;
-            let line = id + ' ' + type + ' ' + label(e);
+            let line = id + ' ' + type + ' ' + name;
             if (/^(checkbox|radio)$/.test(type)) line += e.checked ? ' [x]' : ' [ ]';
             if (e.matches('select')) {
+                line += ' [option ' + (e.selectedIndex + 1) + ']';
                 for (let i = 0; i < Math.min(8,e.options.length); i++) line += ' | ' + clean(e.options[i].label);
             }
             if (size + line.length > 3000) { lines.push('…'); break scan; }
             if (e.type === 'file') line += ' [' + e.files.length + ' selected]';
             lines.push(line);
             size += line.length;
-            state.items.set(id, [new WeakRef(e), identity(e)]);
+            const key = identity(e, name);
+            const old = reuse && state.items.get('@' + state.revision + '.' + (items.size + 1));
+            if (!old || old[0].deref() !== e || old[1] !== key) reuse = false;
+            items.set(id, [new WeakRef(e), key]);
         }
+        if (reuse && items.size === state.items.size && lines.length === state.lines.length) {
+            const changed = [];
+            for (let i=0; i<lines.length; i++) {
+                if (i>=2 && lines[i].startsWith(prefix)) lines[i] = '@' + state.revision + '.' + lines[i].slice(prefix.length);
+                if (lines[i] !== state.lines[i]) changed.push(lines[i]);
+            }
+            state.lines = lines;
+            return changed.length ? 'changed\n' + changed.join('\n') : 'controls unchanged';
+        }
+        state.items = items;
+        state.revision++;
+        state.lines = lines;
+        state.full = !needle;
         return lines.join('\n');
     }
     if (action === 'inspect') return inspect();
+    if (action === 'changes') return inspect('',true);
     if (action === 'find') return inspect(value.toLowerCase());
     if (action === 'scroll') {
         if (!['up','down','top','bottom'].includes(value)) throw Error('Bad direction');

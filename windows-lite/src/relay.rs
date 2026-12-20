@@ -41,6 +41,25 @@ struct Envelope<'a> {
     result: Option<&'a RawValue>,
 }
 
+// Lifecycle events can include every item and tool result of a long turn.
+// Keep only routing metadata while forwarding the original frame to the viewers.
+#[derive(Deserialize)]
+struct TurnRef {
+    id: String,
+    #[serde(default)]
+    status: Option<String>,
+}
+#[derive(Deserialize)]
+struct TurnParams {
+    #[serde(default, rename = "threadId")]
+    thread: String,
+    turn: TurnRef,
+}
+#[derive(Deserialize)]
+struct TurnEvent {
+    params: TurnParams,
+}
+
 struct Peer {
     tx: Out,
     queued: Arc<AtomicUsize>,
@@ -159,6 +178,28 @@ impl Hub {
         let data = frame(v);
         self.peers.retain(|_, p| !p.live || p.queue(data.clone()));
     }
+    fn track_turn(&mut self, started: bool, thread: &str, turn: Option<&str>) {
+        if started {
+            self.idle.started(thread);
+            if let Some(turn) = turn {
+                for call in self.calls.values_mut() {
+                    if call.starting_thread.as_deref() == Some(thread) {
+                        call.starting_thread = None;
+                    }
+                }
+                self.active.insert(thread.into(), turn.into());
+            }
+        } else if let Some(id) = turn {
+            self.waiting.retain(|_, req| {
+                req["params"]["threadId"] != thread || req["params"]["turnId"] != id
+            });
+            if self.active.get(thread).map(String::as_str) == Some(id) {
+                self.active.remove(thread);
+                self.tools.finish(thread, false);
+                self.idle.completed(thread);
+            }
+        }
+    }
     pub fn line(&mut self, line: impl Into<String>) {
         let mut line = line.into();
         // Avoid materializing a second tree of strings for large history, skills
@@ -176,11 +217,10 @@ impl Hub {
                     // A window can disappear after the reply but before turn/started.
                     // Never allow an idle quit during this gap, even with no UI.
                     if let Some(thread) = call.starting_thread
-                        && let Ok(result) = serde_json::from_str::<Value>(raw.get())
-                        && result["turn"]["status"] == "inProgress"
-                        && let Some(turn) = result["turn"]["id"].as_str()
+                        && let Ok(result) = serde_json::from_str::<TurnParams>(raw.get())
+                        && result.turn.status.as_deref() == Some("inProgress")
                     {
-                        self.active.entry(thread).or_insert_with(|| turn.to_owned());
+                        self.active.entry(thread).or_insert(result.turn.id);
                     }
                     let Some(peer) = self.peers.get(&call.peer) else {
                         return;
@@ -203,14 +243,25 @@ impl Hub {
             if envelope.id.is_none()
                 && !matches!(
                     envelope.method,
-                    Some(
-                        "turn/started"
-                            | "turn/completed"
-                            | "serverRequest/resolved"
-                            | "thread/closed"
-                    )
+                    Some("serverRequest/resolved" | "thread/closed")
                 )
             {
+                if let Some(method @ ("turn/started" | "turn/completed")) = envelope.method {
+                    match serde_json::from_str::<TurnEvent>(&line) {
+                        Ok(event) => self.track_turn(
+                            method == "turn/started",
+                            &event.params.thread,
+                            Some(&event.params.turn.id),
+                        ),
+                        Err(_) => {
+                            // Preserve the tolerant handling of unfamiliar protocol variants.
+                            if let Ok(v) = serde_json::from_str(&line) {
+                                self.incoming(v);
+                            }
+                            return;
+                        }
+                    }
+                }
                 if self.peers.values().any(|p| p.live) {
                     line.push('\n');
                     let data = Arc::new(line);
@@ -435,29 +486,12 @@ impl Hub {
             self.waiting.insert(v["id"].to_string(), v.clone());
         } else {
             match v["method"].as_str().unwrap_or_default() {
-                "turn/started" => {
-                    self.idle.started(thread);
-                    if let Some(turn) = params["turn"]["id"].as_str() {
-                        for call in self.calls.values_mut() {
-                            if call.starting_thread.as_deref() == Some(thread) {
-                                call.starting_thread = None;
-                            }
-                        }
-                        self.active.insert(thread.into(), turn.into());
-                    }
-                }
-                "turn/completed" => {
-                    if let Some(id) = params["turn"]["id"].as_str() {
-                        self.waiting.retain(|_, req| {
-                            req["params"]["threadId"] != thread || req["params"]["turnId"] != id
-                        });
-                    }
-                    if self.active.get(thread).map(String::as_str) == params["turn"]["id"].as_str()
-                    {
-                        self.active.remove(thread);
-                        self.tools.finish(thread, false);
-                        self.idle.completed(thread);
-                    }
+                "turn/started" | "turn/completed" => {
+                    self.track_turn(
+                        v["method"] == "turn/started",
+                        thread,
+                        params["turn"]["id"].as_str(),
+                    );
                 }
                 "serverRequest/resolved" => {
                     self.waiting.remove(&params["requestId"].to_string());
@@ -714,6 +748,71 @@ mod tests {
         h.incoming(json!({"id":j["id"],"result":"second"}));
         assert!(b.recv().unwrap().contains("second"));
         assert!(a.try_recv().is_err());
+    }
+    #[test]
+    fn turn_events_share_one_frame_and_only_clear_the_matching_approval() {
+        let (mut h, _upstream) = server();
+        let owner = client(&mut h, 1);
+        let other = client(&mut h, 2);
+        h.line(r#"{"method":"turn/started","params":{"threadId":"a","turn":{"id":"run"}}}"#);
+        owner.recv().unwrap();
+        other.recv().unwrap();
+        assert_eq!(h.active["a"], "run");
+        for (key, tid) in [("keep", "b"), ("end", "a")] {
+            h.waiting.insert(
+                key.into(),
+                json!({"params":{"threadId":tid,"turnId":"run"}}),
+            );
+        }
+        let mut raw=r#"{"method":"turn/completed", "params":{"threadId":"a","turn":{"id":"run","items":[{"text":""#.to_owned();
+        raw.push_str(&"x".repeat(1024 * 1024));
+        raw.push_str(r#""}]}}}"#);
+        raw.reserve(1);
+        let ptr = raw.as_ptr();
+        h.line(raw);
+        let a = owner.recv().unwrap();
+        let b = other.recv().unwrap();
+        assert_eq!(ptr, a.as_ptr());
+        assert_eq!(ptr, b.as_ptr());
+        assert!(a.ends_with('\n'));
+        assert!(!h.active.contains_key("a"));
+        assert!(h.waiting.contains_key("keep"));
+        assert!(!h.waiting.contains_key("end"));
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark, synthetic input only"]
+    fn measure_large_turn_forwarding() {
+        use std::time::Instant;
+        let msg=json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"run",
+            "items":(0..2048).map(|_|json!({"type":"agentMessage","text":"x".repeat(1000)})).collect::<Vec<_>>()}}}).to_string();
+        let (mut h, _upstream) = server();
+        let rx = client(&mut h, 1);
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..42 {
+            let line = msg.clone();
+            let time = Instant::now();
+            if i % 2 == 0 {
+                h.incoming(serde_json::from_str(&line).unwrap());
+            } else {
+                h.line(line);
+            }
+            let frame = rx.recv().unwrap();
+            let elapsed = time.elapsed().as_micros();
+            assert_eq!(frame.len(), msg.len() + 1);
+            if i >= 2 {
+                samples[i % 2].push(elapsed);
+            }
+        }
+        for (name, times) in ["materialized", "shared"].into_iter().zip(&mut samples) {
+            times.sort_unstable();
+            println!(
+                "{name} {} bytes n={} median={} us",
+                msg.len(),
+                times.len(),
+                (times[9] + times[10]) / 2
+            );
+        }
     }
     #[test]
     fn detached_turn_keeps_work_alive_in_both_event_orders() {

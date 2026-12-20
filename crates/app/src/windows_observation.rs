@@ -10,10 +10,10 @@ use ::windows::{
     },
     core::BOOL,
 };
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 
 #[derive(Debug, PartialEq, Eq, Clone)]
-pub(super) struct Target {
+pub(crate) struct Target {
     handle: usize,
     pid: u32,
     pub title: String,
@@ -74,7 +74,7 @@ pub(super) fn list() -> Result<String> {
 }
 
 impl Target {
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         format!("{}-{:x}", self.pid, self.handle)
     }
     pub fn find(key: &str) -> Result<Self> {
@@ -100,15 +100,141 @@ impl Drop for Apartment {
     }
 }
 
-struct Control {
-    role: &'static str,
-    name: String,
-    bounds: [i32; 4],
+#[path = "windows_scene.rs"]
+mod scene;
+use scene::Control;
+pub(crate) use scene::{Cache, Scene};
+pub use scene::{LocalAnnotator, Node};
+
+fn read(
+    child: &IUIAutomationElement,
+    pid: u32,
+    walker: &IUIAutomationTreeWalker,
+) -> Result<Option<Control>> {
+    // SAFETY: called only from the worker's MTA; don't traverse protected subtrees.
+    unsafe {
+        ensure!(
+            child.CurrentProcessId()? as u32 == pid
+                && !child.CurrentIsPassword()?.as_bool()
+                && !child.CurrentIsOffscreen()?.as_bool(),
+            "Hidden element"
+        );
+        let role = match child.CurrentControlType()? {
+            UIA_ButtonControlTypeId => "button",
+            UIA_CheckBoxControlTypeId => "checkbox",
+            UIA_MenuItemControlTypeId => "menu",
+            UIA_TabItemControlTypeId => "tab",
+            UIA_RadioButtonControlTypeId => "radio",
+            UIA_HyperlinkControlTypeId => "link",
+            UIA_TextControlTypeId => "text",
+            UIA_ListItemControlTypeId => "item",
+            UIA_EditControlTypeId => "edit",
+            UIA_DocumentControlTypeId => anyhow::bail!("Document excluded"),
+            _ => return Ok(None),
+        };
+        // An edit's name may be its contents. Only accept a distinct, visible
+        // static label. Never request the value, placeholder or selection.
+        let name = if role == "edit" {
+            let label = if let Ok(l) = child.CurrentLabeledBy() {
+                l
+            } else {
+                // WinForms often exposes its static label as the preceding sibling.
+                let l = walker.GetPreviousSiblingElement(child)?;
+                let b = l.CurrentBoundingRectangle()?;
+                let e = child.CurrentBoundingRectangle()?;
+                ensure!(
+                    (b.left < e.right
+                        && b.right > e.left
+                        && (0..=32).contains(&e.top.saturating_sub(b.bottom)))
+                        || (b.top < e.bottom
+                            && b.bottom > e.top
+                            && (0..=32).contains(&e.left.saturating_sub(b.right))),
+                    "Unrelated label"
+                );
+                l
+            };
+            ensure!(
+                label.CurrentProcessId()? as u32 == pid
+                    && label.CurrentControlType()? == UIA_TextControlTypeId
+                    && !label.CurrentIsPassword()?.as_bool()
+                    && !label.CurrentIsOffscreen()?.as_bool(),
+                "No visible label"
+            );
+            label.CurrentName()?.to_string()
+        } else {
+            child.CurrentName()?.to_string()
+        };
+        let display = short(&name, 68);
+        ensure!(!display.trim().is_empty(), "No label");
+        let r = child.CurrentBoundingRectangle()?;
+        ensure!(r.left < r.right && r.top < r.bottom, "Empty bounds");
+        let enabled = child.CurrentIsEnabled()?.as_bool();
+        let status = match role {
+            "checkbox" => match child
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)?
+                .CurrentToggleState()?
+            {
+                ToggleState_On => " checked",
+                ToggleState_Off => " unchecked",
+                _ => " mixed",
+            },
+            "radio" | "tab" | "item" => match child
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+                .and_then(|s| s.CurrentIsSelected())
+            {
+                Ok(b) if b.as_bool() => " selected",
+                Ok(_) => "",
+                Err(_) => " unavailable",
+            },
+            "edit"
+                if child
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?
+                    .CurrentIsReadOnly()?
+                    .as_bool() =>
+            {
+                " unavailable"
+            }
+            _ => "",
+        };
+        let id = if role != "text" {
+            child
+                .CurrentAutomationId()
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let identity = short(&id, 128);
+        let actionable =
+            name == display && id == identity && role != "text" && status != " unavailable";
+        Ok(Some(Control {
+            node: Node {
+                role,
+                name: display,
+                enabled,
+                status,
+                bounds: [r.left, r.top, r.right, r.bottom],
+            },
+            identity,
+            actionable,
+        }))
+    }
 }
 
-pub(super) fn observe(target: Target, press: Option<String>) -> Result<String> {
+pub(crate) enum Request<'a> {
+    Inspect,
+    Button(&'a str),
+    Act(&'a Scene, usize, Option<&'a str>),
+}
+
+pub(crate) fn run(target: &Target, request: Request<'_>) -> Result<Option<Scene>> {
     target.validate()?;
-    // SAFETY: UIA calls run on a worker in an MTA. No interface leaves this call.
+    if let Request::Act(scene, n, text) = &request {
+        scene.action(*n, text.is_some())?;
+    }
+    // SAFETY: All COM interfaces are dropped before their apartment.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _apartment = Apartment;
@@ -120,103 +246,115 @@ pub(super) fn observe(target: Target, press: Option<String>) -> Result<String> {
             "Window process changed"
         );
         let mut queue = std::collections::VecDeque::from([root]);
-        let mut matches = Vec::new();
+        let mut candidate = None;
         let mut found = Vec::new();
         let mut seen = 0;
         let start = std::time::Instant::now();
-        let mut truncated = false;
+        let mut partial = false;
         'tree: while let Some(parent) = queue.pop_front() {
             let mut next = walker.GetFirstChildElement(&parent);
             while let Ok(child) = next {
                 seen += 1;
                 if seen > 256 || start.elapsed().as_secs() >= 6 {
-                    truncated = true;
+                    partial = true;
                     break 'tree;
                 }
                 next = walker.GetNextSiblingElement(&child);
-                if child.CurrentProcessId().unwrap_or_default() as u32 != target.pid
-                    || child.CurrentIsPassword().map_or(true, |v| v.as_bool())
-                    || child.CurrentIsOffscreen().map_or(true, |v| v.as_bool())
-                {
-                    continue;
-                }
-                let Ok(kind) = child.CurrentControlType() else {
-                    continue;
+                let c = match read(&child, target.pid, &walker) {
+                    Ok(Some(c)) => c,
+                    Ok(None) => {
+                        queue.push_back(child);
+                        continue;
+                    }
+                    Err(_) => continue,
                 };
-                // Text boxes can contain sensitive values. Never ask for the Value pattern.
-                if kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId {
-                    continue;
-                }
-                if kind != UIA_ButtonControlTypeId {
+                if matches!(c.node.role, "item" | "tab" | "menu") {
                     queue.push_back(child.clone());
                 }
-                let role = match kind {
-                    UIA_ButtonControlTypeId => "button",
-                    UIA_CheckBoxControlTypeId => "checkbox",
-                    UIA_MenuItemControlTypeId => "menu",
-                    UIA_TabItemControlTypeId => "tab",
-                    UIA_TextControlTypeId => "text",
-                    UIA_ListItemControlTypeId => "item",
-                    _ => continue,
+                let wanted = match request {
+                    Request::Inspect => false,
+                    Request::Button(name) => {
+                        c.node.role == "button" && c.node.enabled && c.node.name == name
+                    }
+                    Request::Act(_, n, _) => found.len() + 1 == n,
                 };
-                let Ok(name) = child.CurrentName() else {
-                    continue;
-                };
-                let label = name.to_string();
-                if label.trim().is_empty() {
-                    continue;
+                if wanted {
+                    ensure!(
+                        candidate.is_none(),
+                        "Ambiguous control. Inspect and use a ref."
+                    );
+                    candidate = Some((child, found.len()));
                 }
-                let Ok(r) = child.CurrentBoundingRectangle() else {
-                    continue;
-                };
-                if r.left >= r.right || r.top >= r.bottom {
-                    continue;
-                }
-                let enabled = child.CurrentIsEnabled().is_ok_and(|v| v.as_bool());
-                if role == "button" && enabled && press.as_ref() == Some(&label) {
-                    matches.push(child);
-                }
-                if found.len() < 32 {
-                    found.push(Control {
-                        role: if enabled { role } else { "disabled" },
-                        name: short(&label, 68),
-                        bounds: [r.left, r.top, r.right, r.bottom],
-                    });
+                found.push(c);
+                if found.len() == 48 {
+                    partial = true;
+                    break 'tree;
                 }
             }
         }
         target.validate()?;
-        if let Some(name) = press {
-            ensure!(
-                !truncated && matches.len() == 1,
-                "No unique enabled button. Inspect again."
-            );
-            let button = &matches[0];
-            ensure!(
-                button.CurrentProcessId()? as u32 == target.pid
-                    && button.CurrentName()?.to_string() == name
-                    && button.CurrentIsEnabled()?.as_bool()
-                    && !button.CurrentIsOffscreen()?.as_bool()
-                    && !button.CurrentIsPassword()?.as_bool(),
-                "Button changed."
-            );
-            let invoke: IUIAutomationInvokePattern =
-                button.GetCurrentPatternAs(UIA_InvokePatternId)?;
-            target.validate()?;
-            invoke.Invoke()?;
-            return Ok("Invoked once. Inspect to verify the result.".to_owned());
+        ensure!(!found.is_empty(), "No accessible controls. No input sent.");
+        let text = match request {
+            Request::Inspect => return Ok(Some(Scene::new(target.clone(), found, partial))),
+            Request::Button(_) => {
+                ensure!(!partial, "Partial tree. Inspect and use a ref.");
+                None
+            }
+            Request::Act(scene, _, text) => {
+                scene.validate(target, &found, partial)?;
+                text
+            }
+        };
+        let (child, at) = candidate.context("Missing control. Inspect again.")?;
+        let control = &found[at];
+        ensure!(
+            control.node.enabled
+                && control.actionable
+                && read(&child, target.pid, &walker)?.as_ref() == Some(control),
+            "Control changed."
+        );
+        target.validate()?;
+        if let Request::Act(scene, ..) = request {
+            scene.fresh()?;
         }
-        if found.is_empty() {
-            bail!("No accessible controls. No input was sent.")
+        match control.node.role {
+            "checkbox" => child
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)?
+                .Toggle()?,
+            "radio" => {
+                match child.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                    Ok(pattern) => pattern.Invoke()?,
+                    Err(_) => child
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                            UIA_SelectionItemPatternId,
+                        )?
+                        .Select()?,
+                }
+            }
+            "tab" | "item" => child
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )?
+                .Select()?,
+            "edit" => {
+                let pattern: IUIAutomationValuePattern =
+                    child.GetCurrentPatternAs(UIA_ValuePatternId)?;
+                ensure!(
+                    !child.CurrentIsPassword()?.as_bool()
+                        && !pattern.CurrentIsReadOnly()?.as_bool(),
+                    "Protected input"
+                );
+                pattern.SetValue(&::windows::core::BSTR::from(text.context("Missing text")?))?;
+            }
+            "button" | "menu" | "link" => child
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?
+                .Invoke()?,
+            _ => anyhow::bail!("Not actionable"),
         }
-        let mut summary = String::new();
-        for row in found {
-            let [x, y, _, _] = row.bounds;
-            summary.push_str(&format!("{} ({x},{y}) {}\n", row.role, row.name));
-        }
-        if truncated {
-            summary.push_str("… partial tree");
-        }
-        Ok(summary)
+        Ok(None)
     }
+}
+
+pub(crate) fn inspect(target: &Target) -> Result<Scene> {
+    run(target, Request::Inspect)?.context("No observation")
 }

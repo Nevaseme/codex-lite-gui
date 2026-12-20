@@ -1,4 +1,4 @@
-# A local WinForms fixture. Operates only the button in the new test window.
+# A local WinForms fixture. Operates only the controls in the new test window.
 [CmdletBinding()]
 param([string]$Fixture)
 $ErrorActionPreference = 'Stop'
@@ -14,6 +14,15 @@ if ($Fixture) {
     foreach($pos in 65,115){
      $d=New-Object System.Windows.Forms.Button;$d.Text='Duplicate';$d.Left=20;$d.Top=$pos;$form.Controls.Add($d)
     }
+    $check=New-Object System.Windows.Forms.CheckBox
+    $check.Text='UseLite';$check.Left=210;$check.Top=15;$form.Controls.Add($check)
+    $radio=New-Object System.Windows.Forms.RadioButton
+    $radio.Text='Choice';$radio.Left=210;$radio.Top=65;$form.Controls.Add($radio)
+    $label=New-Object System.Windows.Forms.Label
+    $label.Text='Query';$label.Left=210;$label.Top=115;$form.Controls.Add($label)
+    $inputBox=New-Object System.Windows.Forms.TextBox
+    $inputBox.Text='NeverReadThis';$inputBox.Left=210;$inputBox.Top=145;$form.Controls.Add($inputBox)
+    $inputBox.Add_TextChanged({if($inputBox.Text -eq 'LiteFill'){$label.Text='InputOK'}})
     $s=New-Object System.Windows.Forms.TextBox;$s.Text='FixtureSecret';$s.Top=160;$s.PasswordChar='*';$form.Controls.Add($s)
     Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class TesterVisible{[DllImport("user32.dll")]public static extern bool ShowWindowAsync(IntPtr h,int m);}'
     $form.Add_Shown({[void][TesterVisible]::ShowWindowAsync($form.Handle,4)})

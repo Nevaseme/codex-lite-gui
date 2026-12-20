@@ -4,6 +4,8 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use bridge::{Bridge, Event};
+#[cfg(windows)]
+use gpui::BorrowAppContext as _;
 use gpui::{AppContext as _, Context};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
@@ -181,6 +183,19 @@ impl Root {
         if let Some(snapshot) = snapshot {
             if let Ok(configuration) = &snapshot.configuration {
                 self.config = configuration["config"].clone();
+            }
+            // Reuse installed plugins and paged apps. No extra catalog RPCs for Computer Use.
+            #[cfg(windows)]
+            if cx.has_global::<crate::ComputerUseState>() {
+                let office = match (&snapshot.plugins, &snapshot.apps) {
+                    (Ok(plugins), Ok(apps)) => crate::computer_use_office::controls(
+                        &plugins["marketplaces"],
+                        apps["data"].as_array().map_or(&[][..], Vec::as_slice),
+                    ),
+                    _ => Vec::new(),
+                };
+                cx.update_global::<crate::ComputerUseState, _>(|state, _| state.office = office);
+                self.windows_settings(cx);
             }
             self.settings_integrations
                 .update(cx, |state, _| snapshot.apply(state));
@@ -584,14 +599,8 @@ async fn paged(bridge: &Bridge, method: &str, mut params: Value) -> Result<Value
     params["limit"] = 100.into();
     params["cursor"] = Value::Null;
     loop {
-        let page: Value = bridge.request(method, &params).await?;
-        data.extend(
-            page["data"]
-                .as_array()
-                .context("Invalid paginated response")?
-                .iter()
-                .cloned(),
-        );
+        let mut page: Value = bridge.request(method, &params).await?;
+        data.append(page["data"].as_array_mut().context("Invalid paginated response")?);
         let Some(next) = page["nextCursor"].as_str() else {
             break;
         };
@@ -601,7 +610,7 @@ async fn paged(bridge: &Bridge, method: &str, mut params: Value) -> Result<Value
         );
         params["cursor"] = next.into();
     }
-    Ok(json!({"data":data}))
+    Ok(Value::Object([("data".into(), Value::Array(data))].into_iter().collect()))
 }
 
 fn load_icon(host: &dyn Host, url: &str) -> Result<String> {

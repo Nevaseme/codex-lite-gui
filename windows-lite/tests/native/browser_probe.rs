@@ -117,6 +117,9 @@ fn setup(url: String, win: &mut gpui::Window, cx: &mut gpui::Context<BrowserTab>
         let summary = run(&op("'inspect'"), cx).await.unwrap();
         assert!(summary.contains("@1.1 text field") && summary.contains("@1.2 button Go"), "{summary}");
         assert!(!summary.contains("Hidden") && !summary.contains("secret"));
+        let unchanged = run(&op("'changes'"),cx).await.unwrap();
+        assert_eq!(unchanged,"controls unchanged");
+        println!("PASS browser controls {} bytes, unchanged {} bytes",summary.len(),unchanged.len());
         assert!(run(&op("'type','#secret','bad'"), cx).await.is_err());
         assert!(run(&op("'click','button'"), cx).await.is_err());
         assert!(run(&op("'click','a'"), cx).await.is_err());
@@ -134,6 +137,13 @@ fn setup(url: String, win: &mut gpui::Window, cx: &mut gpui::Context<BrowserTab>
         run(&op("'click','@1.2'"), cx).await.unwrap();
         run(&op("'select','@1.3','Green'"),cx).await.unwrap();
         assert_eq!(run("document.querySelector('select').value",cx).await.unwrap(), "Green");
+        let changed = run(&op("'changes'"),cx).await.unwrap();
+        assert!(changed.contains("[option 2]") && !changed.contains("button Go"),"{changed}");
+        run("(()=>{const b=document.querySelector('button');b.replaceWith(b.cloneNode(true));return 'ok';})()",cx).await.unwrap();
+        let rotated = run(&op("'changes'"),cx).await.unwrap();
+        assert!(rotated.contains("@2.2 button Go"),"{rotated}");
+        assert!(run(&op("'click','@1.2'"),cx).await.is_err());
+        println!("PASS browser selection diff and identical replacement invalidates refs");
         assert!(run(&op("'scroll','','bottom'"), cx).await.unwrap().contains("button End"));
         run(&op("'scroll','','top'"), cx).await.unwrap();
         assert!(run(&op("'click','@1.2'"), cx).await.is_err());
