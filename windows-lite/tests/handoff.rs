@@ -1,4 +1,6 @@
 //! Optional live checks. Run individually, never concurrently on one CODEX_HOME.
+#[path = "../src/lifecycle.rs"]
+mod lifecycle;
 #[path = "../shared.rs"]
 mod shared;
 use serde_json::{Value, json};
@@ -14,6 +16,7 @@ use std::{
 use uds_windows::UnixStream;
 struct Engine {
     process: Child,
+    _bundled_job: Option<std::os::windows::io::OwnedHandle>,
     out: Box<dyn Write>,
     inbox: Receiver<Value>,
     seq: u64,
@@ -56,6 +59,15 @@ impl Engine {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        // The external test engine does not run under Lite's job. Ensure
+        // npm launchers cannot outlive this fixture and hold its pipes open.
+        let bundled_job = (!local).then(|| {
+            lifecycle::job(&child).unwrap_or_else(|error| {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("test process isolation failed: {error}");
+            })
+        });
         let (output, input): (Box<dyn Write>, Box<dyn std::io::Read + Send>) = if local {
             for _ in 0..80 {
                 if shared::control(json!({"lite":"status"})).is_ok_and(|s| s["pid"] == child.id()) {
@@ -83,6 +95,7 @@ impl Engine {
         });
         let mut e = Self {
             process: child,
+            _bundled_job: bundled_job,
             out: output,
             inbox: rx,
             seq: 0,
@@ -258,6 +271,12 @@ fn handoff() {
     assert_eq!(turns[0]["id"], b);
     assert_eq!(turns[1]["id"], a);
     println!("Verified two unique turns in the original order, same thread.");
+    // This is the disposable conversation created above. Do not leave it in
+    // the user's sidebar after a successful round-trip.
+    drop(last);
+    let mut cleanup = Engine::open(true);
+    cleanup.rpc("thread/archive", json!({"threadId":id}));
+    println!("Archived compatibility test conversation.");
 }
 
 #[test]

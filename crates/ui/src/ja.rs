@@ -120,6 +120,7 @@ fn translation(s: &str) -> Option<&'static str> {
         "Change permissions" => "権限を変更",
         "Plan" => "プラン",
         "Create a plan" => "プランを作成",
+        "Start new voice chat" => "音声チャットを開始",
         "Clear goal" => "目標をクリア",
         "Goal" => "目標",
         "Send" => "送信",

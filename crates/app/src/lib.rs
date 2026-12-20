@@ -702,6 +702,7 @@ pub struct Root {
     loaded: HashSet<String>,
     /// The original backend's automation tags, omitted by the compact Thread DTO.
     automation_threads: HashSet<String>,
+    legacy_tool_threads: HashSet<String>,
     automation_card_results: HashMap<(String, String), Value>,
     queue_load: Option<Task<()>>,
     /// The routed thread whose queue the route last listed: a side panel change keeps it.
@@ -1290,6 +1291,7 @@ impl Root {
             qa_work_started: false,
             loaded: HashSet::new(),
             automation_threads: HashSet::new(),
+            legacy_tool_threads: HashSet::new(),
             automation_card_results: HashMap::new(),
             queue_load: None,
             queue_listed: None,
@@ -1854,6 +1856,7 @@ impl Root {
         self.refresh_activity_access(cx);
         hotkey::policy::refresh(self, cx);
         self.automation_threads.clear();
+        self.legacy_tool_threads.clear();
         self.suggested_threads.clear();
         self.automation_card_results.clear();
         self.app_tool_events = None;
@@ -5090,6 +5093,7 @@ impl Root {
                         this.side = None;
                         this.loaded.clear();
                         this.automation_threads.clear();
+                        this.legacy_tool_threads.clear();
                         this.automation_card_results.clear();
                         this.approvals.clear();
                         this.new_chat_section = None;
@@ -8674,7 +8678,7 @@ impl Root {
                         self.add_thread(&n.thread, cx);
                     }
                 }
-                "thread/closed" => {
+                "thread/closed" | "lite/threadReleased" => {
                     if let Some(id) = params["threadId"].as_str() {
                         self.loaded.remove(id);
                     }
@@ -9126,11 +9130,15 @@ async fn resume_params(
     id: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<Value> {
-    let (host, source, computer_use) = this.update(cx, |this, _| {
+    let (host, source, computer_use, needs_tools) = this.update(cx, |this, _| {
         (
             this.host.clone(),
             this.automation_threads.contains(id).then_some("automation"),
             computer_use_overrides(&this.config),
+            cfg!(windows) && this.host_id == "local" && !this.bridge.is_acp()
+                && this.legacy_tool_threads.contains(id)
+                && this.config["mcp_servers"]["codex_lite"].is_null()
+                && std::env::var_os("CODEX_LITE_NO_COMPAT_TOOLS").is_none(),
         )
     })?;
     let thread_id = id.to_owned();
@@ -9142,6 +9150,10 @@ async fn resume_params(
             None
         });
     let mut params = json!({ "threadId": id });
+    // This field is consumed only by our local relay, never persisted to a rollout.
+    if needs_tools && source.is_none() {
+        params["liteToolCatalog"] = json!(crate::browser::tools());
+    }
     if let Some(config) = config {
         this.update_in(cx, |this, window, cx| this.listen_to_app_tools(window, cx))?;
         params["config"] = config;
@@ -10337,7 +10349,7 @@ impl Render for Root {
                 }
             }))
             // Text realtime session on the open thread; audio capture has no native backend.
-            .on_action(cx.listener(|this, _: &StartVoiceChat, _, cx| this.start_voice_chat(cx)))
+            .on_action(cx.listener(|this, _: &StartVoiceChat, window, cx| this.start_voice_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ShowKeyboardShortcuts, window, cx| {
                 if this
                     .dialog

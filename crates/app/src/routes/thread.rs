@@ -25,6 +25,14 @@ pub(crate) async fn load_thread(
         .await?;
     let temporary = response["thread"]["ephemeral"] == true;
     let automation = response["thread"]["threadSource"] == "automation";
+    if cfg!(windows)
+        && !temporary
+        && !automation
+        && (response["thread"]["originator"] != "codex_lite"
+            || std::env::var_os("CODEX_LITE_COMPAT_ALL").is_some())
+    {
+        this.update(cx, |this, _| this.legacy_tool_threads.insert(id.to_owned()))?;
+    }
     if automation {
         this.update(cx, |this, _| this.automation_threads.insert(id.to_owned()))?;
     }

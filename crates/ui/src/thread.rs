@@ -1277,6 +1277,27 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Replace just the transcript after another desktop client has finished.
+    /// The existing editor, attachments, panel state and draft stay in place.
+    pub fn refresh_saved_page(&mut self, mut turns: Vec<Turn>, cursor: Option<String>, cx: &mut Context<Self>) -> bool {
+        if self.loading_older || self.turns.iter().chain(turns.iter()).any(|t| t.status == TurnStatus::InProgress) {
+            return false;
+        }
+        for item in turns.iter_mut().flat_map(|turn| &mut turn.items) {
+            cache_automation_result(item);
+        }
+        self.turns = turns;
+        self.older_cursor = cursor;
+        self.stream_fades.clear();
+        self.stream_errors.clear();
+        self.terminal_item = None;
+        if let Some(find) = &mut self.find {
+            find.dirty = true;
+        }
+        cx.notify();
+        true
+    }
+
     pub fn older_failed(&mut self, cx: &mut Context<Self>) {
         self.loading_older = false;
         cx.notify();

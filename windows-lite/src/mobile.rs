@@ -320,7 +320,7 @@ impl Site {
     }
 }
 
-fn valid_thread_id(id: &str) -> bool {
+pub(crate) fn valid_thread_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -356,12 +356,12 @@ pub fn remote_status() -> io::Result<Value> {
     Ok(json!({"remoteControl":status,"environmentAvailable":reply["environmentId"].is_string()}))
 }
 
-struct Rpc {
+pub(crate) struct Rpc {
     conn: BufReader<UnixStream>,
     next: u64,
 }
 impl Rpc {
-    fn open() -> io::Result<Self> {
+    pub(crate) fn open() -> io::Result<Self> {
         let s = UnixStream::connect(shared::socket()?)?;
         s.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut rpc = Self {
@@ -372,7 +372,7 @@ impl Rpc {
         writeln!(rpc.conn.get_mut(), "{}", json!({"method":"initialized"}))?;
         Ok(rpc)
     }
-    fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
         self.next += 1;
         writeln!(
             self.conn.get_mut(),

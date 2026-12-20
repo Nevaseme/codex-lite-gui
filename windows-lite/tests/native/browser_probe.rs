@@ -19,7 +19,9 @@ fn main() {
                 let mut buf = [0; 2048];
                 let n = s.read(&mut buf).unwrap_or(0);
                 let file = buf[..n].starts_with(b"GET /dl ");
-                let body = if file {
+                let body = if buf[..n].starts_with(b"GET /frame ") {
+                    "<!doctype html><body><p>FRAME_MARKER</p><button onclick=\"document.body.innerText='FRAME_DONE'\">Nested</button></body>"
+                } else if file {
                     "fixture"
                 } else {
                     r#"<!doctype html><meta charset="utf-8"><title>Local browser test</title><body style="background:#102f58;color:white"><h1>fixture</h1><input id="field"><button onclick="document.title=document.querySelector('input').value">Go</button><a href="/dl" download>Download</a><select><option>Blue</option><option>Green</option></select><input type="password" id="secret"><button hidden>Hidden</button><div style="height:180vh"></div><button>End</button></body>"#
@@ -139,6 +141,52 @@ fn setup(url: String, win: &mut gpui::Window, cx: &mut gpui::Context<BrowserTab>
         let result = run("document.title", cx).await.unwrap();
         assert_eq!(result, "Lite");
         println!("PASS click and type");
+        run(r#"(() => {
+            const s = document.createElement('div');
+            s.id='extra';document.body.prepend(s);
+            const host=document.createElement('div');s.append(host);
+            host.attachShadow({mode:'open'}).innerHTML='<button>Shadow test</button>';
+            host.shadowRoot.querySelector('button').addEventListener('mouseover',()=>document.title='hovered');
+            const frame=document.createElement('iframe');frame.src='/frame';s.append(frame);
+            const opaque=document.createElement('iframe');opaque.sandbox='';opaque.srcdoc='<button>Forbidden</button>';s.append(opaque);
+            const upload=document.createElement('input');upload.type='file';upload.id='choose';s.append(upload);
+            return 'mounted';
+        })()"#,cx).await.unwrap();
+        for _ in 0..30 {
+            if run(&op("'wait','','FRAME_MARKER'"),cx).await.unwrap().contains("FRAME_MARKER"){break}
+            cx.background_executor().timer(Duration::from_millis(80)).await;
+        }
+        let all = run(&op("'inspect'"),cx).await.unwrap();
+        assert!(all.contains("Nested") && all.contains("Shadow test") && all.contains("file choose [0 selected]") && !all.contains("Forbidden"),"{all}");
+        assert!(run(&op("'choose_file','#choose'"),cx).await.is_err());
+        assert!(run(&op("'type','#choose','x'"),cx).await.is_err());
+        if std::env::var_os("LITE_PROBE_PICKER_CANCEL").is_some() {
+            let id = all.lines().find(|l| l.contains("file choose [0 selected]"))
+                .unwrap().split_whitespace().next().unwrap();
+            run("document.getElementById('choose').addEventListener('cancel',()=>document.title='picker-cancelled');'ready'",cx).await.unwrap();
+            let script = format!("/*lite-approved-file-picker*/{}",op(&format!("'choose_file','{id}'")));
+            let response = run(&script,cx).await.unwrap();
+            assert!(response.starts_with("File picker opened"));
+            for _ in 0..120 {
+                if run("document.title",cx).await.unwrap() == "picker-cancelled" { break }
+                cx.background_executor().timer(Duration::from_millis(180)).await;
+            }
+            assert_eq!(run("document.title",cx).await.unwrap(),"picker-cancelled");
+            assert_eq!(run("String(document.getElementById('choose').files.length)",cx).await.unwrap(),"0");
+            println!("PASS native picker cancelled without file access");
+        }
+        let find = run(&op("'find','','shadow'"),cx).await.unwrap();
+        assert!(!find.contains("Nested"));
+        let id=find.lines().find(|l|l.contains("Shadow test")).unwrap().split_whitespace().next().unwrap();
+        run(&op(&format!("'hover','{id}'")),cx).await.unwrap();
+        assert_eq!(run("document.title",cx).await.unwrap(),"hovered");
+        let find = run(&op("'find','','Nested'"),cx).await.unwrap();
+        let id=find.lines().find(|l|l.contains("Nested")).unwrap().split_whitespace().next().unwrap();
+        run(&op(&format!("'click','{id}'")),cx).await.unwrap();
+        assert!(run(&op("'read','','FRAME_DONE'"),cx).await.unwrap().contains("FRAME_DONE"));
+        run("document.getElementById('extra').remove();'removed'",cx).await.unwrap();
+        assert!(run(&op(&format!("'click','{id}'")),cx).await.is_err());
+        println!("PASS same-origin iframe, sandbox exclusion, shadow, hover, file input and excerpt");
         let image = tab.read_with(cx, |t, _| t.viewport_base64()).unwrap().await.unwrap();
         assert!(image.starts_with("iVBORw0KGgo"));
         println!("PASS direct PNG to model ({} encoded bytes)", image.len());
@@ -176,7 +224,12 @@ fn setup(url: String, win: &mut gpui::Window, cx: &mut gpui::Context<BrowserTab>
         cx.background_executor()
             .timer(Duration::from_millis(450))
             .await;
-        let _ = run("document.querySelector('a').click();'requested'", cx).await;
+        if std::env::var_os("LITE_PROBE_BLOB").is_some() {
+            run("(() => { const a=document.querySelector('a');a.href=URL.createObjectURL(new Blob(['fixture'],{type:'text/plain'}));a.download='Lite-local-probe.txt';a.click();return 'requested';})()",cx).await.unwrap();
+            println!("Testing generated blob file");
+        } else {
+            let _ = run("document.querySelector('a').click();'requested'", cx).await;
+        }
         for _ in 0..30 {
             if decision_seen.get() {
                 break;

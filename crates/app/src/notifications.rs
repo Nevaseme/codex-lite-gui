@@ -6,7 +6,9 @@ use crate::*;
 use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
+#[cfg(not(windows))]
+use std::process::{Child, Stdio};
 use ui::screens::computer_use::Load;
 #[cfg(target_os = "macos")]
 use ui::screens::settings::notifications::Permission;
@@ -27,8 +29,13 @@ const BUILT_IN: &[(&str, &[u8])] = &[
 ];
 
 /// The running preview; a new preview stops it first.
+#[cfg(not(windows))]
 #[derive(Default)]
 struct Preview(Option<Child>);
+
+#[cfg(windows)]
+#[derive(Default)]
+struct Preview;
 
 impl gpui::Global for Preview {}
 
@@ -172,6 +179,25 @@ fn import_sound(path: &Path, dir: &Path) -> Result<Value> {
     Ok(json!({ "fileName": name, "name": label.unwrap_or_else(|| name.clone()) }))
 }
 
+#[cfg(windows)]
+fn play_windows(path: Option<&Path>) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn PlaySoundW(sound: *const u16, module: *mut std::ffi::c_void, flags: u32) -> i32;
+    }
+    const ASYNC_FILE_NO_DEFAULT: u32 = 0x0002_0000 | 1 | 2;
+    let file = path.map(|p| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>());
+    let (ptr, flags) = file.as_ref().map_or((std::ptr::null(), 0), |s| {
+        (s.as_ptr(), ASYNC_FILE_NO_DEFAULT)
+    });
+    // PlaySound copies the filename during the call. Null stops this process's preview.
+    let ok = unsafe { PlaySoundW(ptr, std::ptr::null_mut(), flags) };
+    ensure!(path.is_none() || ok != 0, "Windows could not play this WAV");
+    Ok(())
+}
+
+#[cfg(not(windows))]
 fn play(path: &Path) -> Result<Child> {
     let player = if cfg!(target_os = "macos") {
         "/usr/bin/afplay"
@@ -327,6 +353,9 @@ impl Root {
                 cx.background_spawn(async move {
                     let result = sound_path(&sound, &sounds_dir()).and_then(|path| {
                         if let Some(path) = path {
+                            #[cfg(windows)]
+                            play_windows(Some(&path))?;
+                            #[cfg(not(windows))]
                             play(&path)?.wait()?;
                         }
                         Ok(())
@@ -427,6 +456,24 @@ impl Root {
         self.toast(Toast::danger("Couldn't open System Settings"), cx);
     }
 
+    #[cfg(windows)]
+    fn preview_sound(&mut self, setting: &Value, cx: &mut Context<Self>) {
+        if let Err(error) =
+            sound_path(setting, &sounds_dir()).and_then(|path| play_windows(path.as_deref()))
+        {
+            eprintln!("codex-gpui: notification sound preview: {error:#}");
+            self.toast(
+                Toast::danger(if ui::ja::enabled() {
+                    "通知音を再生できませんでした。"
+                } else {
+                    "Couldn't play the sound preview"
+                }),
+                cx,
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
     fn preview_sound(&mut self, setting: &Value, cx: &mut Context<Self>) {
         if let Some(mut child) = cx.global_mut::<Preview>().0.take() {
             child.kill().ok();

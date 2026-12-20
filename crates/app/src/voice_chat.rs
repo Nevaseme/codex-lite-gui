@@ -179,7 +179,7 @@ impl Root {
         view.update(cx, |view, cx| view.set_voice(card, cx));
     }
 
-    pub(crate) fn start_voice_chat(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_voice_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Route::Thread(id) = self.state.route.clone() else {
             self.toast(Toast::info("Open a conversation to start a voice chat"), cx);
             return;
@@ -202,10 +202,26 @@ impl Root {
         self.voice_chat = Some(voice);
         self.sync_voice(cx);
         let bridge = self.bridge.clone();
-        let task = cx.spawn(async move |this, cx| -> Result<()> {
+        let task = cx.spawn_in(window, async move |this, cx| -> Result<()> {
             let failure = loop {
                 match events.recv().await {
                     Ok(media::Update::Offer(sdp)) => {
+                        // History-only and idle-released chats have no live CLI thread.
+                        // Re-check the media token below after the asynchronous resume.
+                        let resume = this.update(cx, |this, _| {
+                            cfg!(windows)
+                                && this.host_id == "local"
+                                && !this.bridge.is_acp()
+                                && !this.loaded.contains(&id)
+                                && this
+                                    .voice_chat
+                                    .as_ref()
+                                    .and_then(|v| v.media.as_ref())
+                                    .is_some_and(|m| m.matches(&token))
+                        })?;
+                        if let Err(error) = resume_if(resume, &bridge, &this, &id, cx).await {
+                            break (format!("{error:#}"), false);
+                        }
                         let active = this.update(cx, |this, _| {
                             let Some(voice) = this.voice_chat.as_mut().filter(|voice| {
                                 voice

@@ -818,6 +818,15 @@ impl Composer {
         let form = approval.form.as_ref().unwrap();
         let field = form.fields.get(self.request_draft.index);
         let mcp = form.method == "mcpServer/elicitation/request";
+        let meta = &form.params["_meta"];
+        let tool = meta["tool_name"].as_str().filter(|name| {
+            mcp && !form.unsupported
+                && form.fields.is_empty()
+                && form.params["mode"] != "url"
+                && meta["codex_approval_kind"] == "mcp_tool_call"
+                && !name.is_empty()
+        });
+        let lite_tool = tool.filter(|_| form.params["serverName"] == "codex_lite");
         let single_choice = mcp && field.is_some_and(Form::single_choice);
         let user_input = !mcp && !form.picker();
         let next = self.request_draft.index + 1 < form.fields.len();
@@ -829,7 +838,11 @@ impl Composer {
                 .is_empty()
                 && self.request_draft.selected[self.request_draft.index].is_empty()
         });
-        let title: SharedString = if user_input && !form.unsupported {
+        let title: SharedString = if let Some(name) = lite_tool
+            && crate::ja::enabled()
+        {
+            format!("codex_lite の「{name}」を実行しますか？").into()
+        } else if user_input && !form.unsupported {
             field
                 .and_then(|field| field["question"].as_str())
                 .unwrap_or_default()
@@ -1179,6 +1192,40 @@ impl Composer {
             }
             body = body.child(row);
         }
+        // Only show the CLI's display values, never the raw arguments of third-party tools.
+        if tool.is_some()
+            && let Some(entries) = meta["tool_params_display"].as_array()
+        {
+            for entry in entries {
+                let Some(name) = entry["display_name"]
+                    .as_str()
+                    .or_else(|| entry["name"].as_str())
+                else {
+                    continue;
+                };
+                let Some(value) = entry.get("value") else {
+                    continue;
+                };
+                let value = match value.as_str() {
+                    Some(s) => s.to_owned(),
+                    None => value.to_string(),
+                };
+                let line = format!("{name}   {value}");
+                let mut preview: String = line
+                    .chars()
+                    .take(2048)
+                    .map(|c| match c {
+                        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '�',
+                        _ if c.is_control() => ' ',
+                        _ => c,
+                    })
+                    .collect();
+                if line.chars().nth(2048).is_some() {
+                    preview.push('…');
+                }
+                body = body.child(text(preview, 13., 19., 400., t.text_secondary));
+            }
+        }
         if form.params["mode"] == "url" {
             let url = form.params["url"].as_str().unwrap_or_default().to_owned();
             body = body.child(
@@ -1200,13 +1247,15 @@ impl Composer {
                 .to_owned()
                 .into()
         } else if user_input && empty {
-            "Skip".into()
+            crate::ja::tr("Skip").into()
         } else if next {
-            "Next".into()
+            crate::ja::tr("Next").into()
         } else if user_input {
-            "Submit".into()
+            crate::ja::tr("Submit").into()
+        } else if tool.is_some() {
+            crate::ja::tr("Allow once").into()
         } else {
-            "Continue".into()
+            crate::ja::tr("Continue").into()
         };
         let footer = div()
             .flex()
@@ -1242,6 +1291,7 @@ impl Composer {
             .when(
                 !user_input
                     && (!mcp
+                        || tool.is_some()
                         || next
                         || (single_choice && field.is_some_and(|field| field["required"] != true))
                         || form.unsupported
@@ -1249,7 +1299,9 @@ impl Composer {
                 |d| {
                     d.child(self.request_button(
                         "request-decline",
-                        if mcp && next {
+                        if tool.is_some() {
+                            crate::ja::tr("Reject").into()
+                        } else if mcp && next {
                             "Skip for now".into()
                         } else {
                             form.params["arguments"]["skipLabel"]

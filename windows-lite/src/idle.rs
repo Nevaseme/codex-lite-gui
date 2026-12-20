@@ -1,0 +1,271 @@
+//! Idle release only affects the subscription created by this Lite backend.
+//! Never archive, terminate tools or replace the app-server to recover memory.
+use crate::{mobile::Rpc, relay::Shared};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone)]
+pub struct Check {
+    pub thread: String,
+    pub ticket: u64,
+    pub manual: Option<(usize, Value)>,
+}
+
+pub struct Idle {
+    delay: Duration,
+    user_turns: HashSet<String>,
+    realtime: HashSet<String>,
+    schedule: HashMap<String, Instant>,
+    pending: Option<Check>,
+    earliest: Option<Instant>,
+    next: u64,
+}
+impl Default for Idle {
+    fn default() -> Self {
+        let seconds = std::env::var("CODEX_LITE_IDLE_SECONDS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(120);
+        Self {
+            delay: Duration::from_secs(seconds.min(86400)),
+            user_turns: HashSet::new(),
+            realtime: HashSet::new(),
+            schedule: HashMap::new(),
+            pending: None,
+            earliest: None,
+            next: 0,
+        }
+    }
+}
+
+impl Idle {
+    pub fn observe(&mut self, method: &str, id: &str) {
+        if !crate::mobile::valid_thread_id(id) {
+            return;
+        }
+        match method {
+            "turn/start" => {
+                self.user_turns.insert(id.into());
+            }
+            "thread/realtime/start" => {
+                self.realtime.insert(id.into());
+            }
+            "thread/realtime/stop" => {
+                self.realtime.remove(id);
+            }
+            "thread/resume"
+            | "thread/queue/add"
+            | "thread/queue/start"
+            | "thread/queue/update"
+            | "thread/compact/start"
+            | "thread/goal/set"
+            | "thread/settings/update"
+            | "thread/shellCommand"
+            | "thread/backgroundTerminals/terminate"
+            | "mcpServer/tool/call"
+            | "thread/unsubscribe"
+            | "thread/archive"
+            | "thread/delete"
+            | "thread/fork"
+            | "turn/steer" => {}
+            _ => return,
+        }
+        self.schedule.remove(id);
+        self.invalidate(id);
+    }
+    fn invalidate(&mut self, id: &str) {
+        if let Some(check) = self.pending.as_mut().filter(|c| c.thread == id) {
+            check.ticket = 0;
+        }
+    }
+    pub fn started(&mut self, id: &str) {
+        self.schedule.remove(id);
+        self.invalidate(id);
+    }
+    pub fn closed(&mut self, id: &str) {
+        self.user_turns.remove(id);
+        self.realtime.remove(id);
+        self.started(id);
+    }
+    pub fn completed(&mut self, id: &str) {
+        if self.user_turns.remove(id) && !self.delay.is_zero() && !self.realtime.contains(id) {
+            self.schedule_at(id, Instant::now() + self.delay);
+        }
+    }
+    fn schedule_at(&mut self, id: &str, due: Instant) {
+        self.schedule.insert(id.into(), due);
+        self.earliest = Some(self.earliest.map_or(due, |t| t.min(due)));
+    }
+    pub fn due(&mut self) -> Option<Check> {
+        if self.pending.is_some() || self.schedule.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        // The supervisor wakes four times per second. Only scan the
+        // scheduled conversations when the earliest deadline is reached.
+        if self.earliest.is_some_and(|t| now < t) {
+            return None;
+        }
+        let (id, due) = self.schedule.iter().min_by_key(|(_, due)| **due)?;
+        if now < *due {
+            self.earliest = Some(*due);
+            return None;
+        }
+        self.earliest = None;
+        let id = id.clone();
+        self.begin(id, None)
+    }
+    pub fn begin(&mut self, thread: String, manual: Option<(usize, Value)>) -> Option<Check> {
+        if self.pending.is_some()
+            || !crate::mobile::valid_thread_id(&thread)
+            || self.realtime.contains(&thread)
+        {
+            return None;
+        }
+        self.schedule.remove(&thread);
+        self.next += 1;
+        let check = Check {
+            thread,
+            ticket: self.next,
+            manual,
+        };
+        self.pending = Some(check.clone());
+        Some(check)
+    }
+    pub fn current(&self, thread: &str, ticket: u64) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|c| ticket != 0 && c.ticket == ticket && c.thread == thread)
+    }
+    pub fn finish(&mut self, c: &Check, ok: bool) -> bool {
+        let valid = self.current(&c.thread, c.ticket);
+        self.pending = None;
+        if valid && !ok && c.manual.is_none() {
+            self.schedule_at(
+                &c.thread,
+                Instant::now() + self.delay.max(Duration::from_secs(120)),
+            );
+        }
+        ok && valid
+    }
+}
+fn plain_idle(thread: &Value, id: &str) -> bool {
+    thread["id"] == id
+        && thread["ephemeral"] == false
+        && thread["status"]["type"] == "idle"
+        && thread["threadSource"].is_null()
+        && thread["attachedToThreadId"].is_null()
+        && thread["parentThreadId"].is_null()
+        && thread["agentRole"].is_null()
+}
+fn empty(page: &Value) -> bool {
+    page["data"].as_array().is_some_and(Vec::is_empty)
+        && page.get("nextCursor").is_some_and(Value::is_null)
+}
+fn can_unsubscribe(rpc: &mut Rpc, c: &Check) -> io::Result<bool> {
+    let id = &c.thread;
+    let state = rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))?;
+    if !plain_idle(&state["thread"], id) {
+        return Ok(false);
+    }
+    let goal = rpc.call("thread/goal/get", json!({"threadId":id}))?;
+    if !goal.get("goal").is_some_and(Value::is_null) && goal["goal"]["status"] != "complete" {
+        return Ok(false);
+    }
+    for method in ["thread/backgroundTerminals/list", "thread/queue/list"] {
+        if !empty(&rpc.call(method, json!({"threadId":id,"limit":1}))?) {
+            return Ok(false);
+        }
+    }
+    if rpc.call("remoteControl/status/read", json!({}))?["status"] != "disabled" {
+        return Ok(false);
+    }
+    let released = rpc.call(
+        "lite/checkedUnsubscribe",
+        json!({"threadId":id,"ticket":c.ticket}),
+    )?;
+    Ok(matches!(
+        released["status"].as_str(),
+        Some("unsubscribed" | "notLoaded" | "notSubscribed")
+    ))
+}
+pub fn check(h: Shared, c: Check) {
+    std::thread::spawn(move || {
+        let released = Rpc::open()
+            .and_then(|mut rpc| can_unsubscribe(&mut rpc, &c))
+            .unwrap_or(false);
+        h.lock().unwrap().finish_release(c, released)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ID: &str = "00000000-0000-0000-0000-000000000000";
+    #[test]
+    fn intervening_work_revokes_idle_ticket() {
+        for method in [
+            "turn/start",
+            "thread/resume",
+            "thread/queue/add",
+            "thread/realtime/start",
+            "mcpServer/tool/call",
+        ] {
+            let mut s = Idle::default();
+            let a = s.begin(ID.into(), None).unwrap();
+            s.observe(method, ID);
+            assert!(!s.current(ID, a.ticket));
+            assert!(!s.finish(&a, true));
+        }
+    }
+    #[test]
+    fn only_local_completed_turns_are_scheduled() {
+        let mut s = Idle {
+            delay: Duration::from_secs(1),
+            ..Default::default()
+        };
+        s.completed(ID);
+        assert!(s.schedule.is_empty());
+        s.observe("turn/start", ID);
+        s.started(ID);
+        s.completed(ID);
+        assert!(s.due().is_none());
+        s.schedule_at(ID, Instant::now());
+        let c = s.due().unwrap();
+        assert!(s.current(ID, c.ticket));
+        assert!(s.finish(&c, true));
+        assert!(s.schedule.is_empty());
+    }
+    #[test]
+    fn cancelled_deadline_cannot_hide_an_earlier_new_chat() {
+        let mut s = Idle::default();
+        let other = "00000000-0000-0000-0000-000000000001";
+        s.schedule_at(ID, Instant::now() + Duration::from_secs(120));
+        assert!(s.due().is_none());
+        s.schedule_at(other, Instant::now());
+        let c = s.due().unwrap();
+        assert_eq!(c.thread, other);
+        s.closed(other);
+        assert!(!s.finish(&c, true));
+        assert!(s.due().is_none());
+        assert_eq!(s.schedule.len(), 1);
+    }
+    #[test]
+    fn keep_incomplete_state_goals_queues_and_transient_threads() {
+        assert!(!empty(&json!({"data":[{}]})));
+        assert!(!empty(&json!({})));
+        assert!(!empty(&json!({"data":[],"nextCursor":"next"})));
+        assert!(empty(&json!({"data":[],"nextCursor":null})));
+        let mut t = json!({"id":ID,"status":{"type":"idle"},"ephemeral":false});
+        assert!(plain_idle(&t, ID));
+        t["threadSource"] = json!("automation");
+        assert!(!plain_idle(&t, ID));
+        t["threadSource"] = Value::Null;
+        t["ephemeral"] = true.into();
+        assert!(!plain_idle(&t, ID));
+    }
+}

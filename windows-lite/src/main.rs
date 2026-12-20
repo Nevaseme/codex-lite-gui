@@ -1,4 +1,6 @@
+mod chat_tools;
 mod engine;
+mod idle;
 mod kiro;
 mod lifecycle;
 mod mobile;
@@ -117,6 +119,10 @@ fn serve() -> io::Result<()> {
     });
     loop {
         thread::sleep(Duration::from_millis(250));
+        let check = state.lock().unwrap().due_release();
+        if let Some(c) = check {
+            idle::check(state.clone(), c);
+        }
         if state.lock().unwrap().ending || child.try_wait()?.is_some() {
             break;
         }
@@ -142,6 +148,7 @@ fn client(s: UnixStream, id: usize, h: &relay::Shared) -> io::Result<()> {
     }
     if let Some(action) = first["lite"].as_str() {
         let answer = match action {
+            "catalog" | "invoke" => chat_tools::call(h, &first),
             "mobile" => mobile::enable(h, &first),
             "mobile-off" => {
                 h.lock().unwrap().mobile = None;
@@ -189,6 +196,13 @@ fn client(s: UnixStream, id: usize, h: &relay::Shared) -> io::Result<()> {
             continue;
         }
         let mut state = h.lock().unwrap();
+        if live && frame["method"] == "lite/release" {
+            if let Some(check) = state.manual_release(id, &frame) {
+                drop(state);
+                idle::check(h.clone(), check);
+            }
+            continue;
+        }
         if !state.request(id, frame) {
             eprintln!("client {id} disconnected by broker");
             break;
@@ -240,6 +254,9 @@ fn main() -> io::Result<()> {
         println!("{}", engine.display());
         Command::new(engine).arg("--version").status()?;
         return Ok(());
+    }
+    if a.get(1).map(String::as_str) == Some("--chat-tools") {
+        return chat_tools::serve();
     }
     if a.get(1).map(String::as_str) == Some("--serve") {
         return serve();

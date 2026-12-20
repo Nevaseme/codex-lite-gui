@@ -94,11 +94,14 @@ impl Document {
         Ok(data)
     }
     async fn run(&self, context: i64, expression: String) -> Result<String> {
+        // Only the native, per-request confirmation for the file picker can
+        // select this fixed prefix. Page data and tool arguments are JSON literals.
+        let picker = expression.starts_with("/*lite-approved-file-picker*/");
         let value = self
             .command(
                 "Runtime.evaluate",
                 json!({
-                    "expression":expression,"contextId":context,"returnByValue":true,"silent":true
+                    "expression":expression,"contextId":context,"returnByValue":true,"silent":true,"userGesture":picker
                 }),
             )
             .await?;
@@ -175,7 +178,14 @@ impl Controls {
                     }
                     let mut uri = PWSTR::null();
                     args.DownloadOperation()?.Uri(&mut uri)?;
-                    let Some(url) = web_url(&take_pwstr(uri)) else {
+                    let raw = take_pwstr(uri);
+                    // Only downloads can use blob URLs. The app compares the
+                    // embedded HTTP origin with the current tab before prompting.
+                    let Some(url) = web_url(&raw).or_else(|| {
+                        let path = raw.strip_prefix("blob:")?;
+                        web_url(path)?;
+                        Url::parse(&raw).ok()
+                    }) else {
                         return Ok(());
                     };
                     let mut path = PWSTR::null();

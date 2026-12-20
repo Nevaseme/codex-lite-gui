@@ -6,7 +6,7 @@
     const clean = s => (s || '').slice(0, 300).replace(/\s+/g, ' ').trim().slice(0, 88);
     const editable = 'textarea,input:not([type]),input[type=text],input[type=search]';
     const buttons = 'a[href],button,input[type=submit],[role=button],input[type=checkbox],input[type=radio]';
-    const controls = buttons + ',' + editable + ',select';
+    const controls = buttons + ',' + editable + ',select,input[type=file]';
     const allowedLink = e => {
         if (!e.matches('a')) return true;
         try {
@@ -23,19 +23,74 @@
         return [e.tagName, e.type, label(e), e.href || '', e.id, e.name].join('\n');
     }
     const state = globalThis.__liteHandles ??= {items: new Map(), revision: 0};
-    function inspect() {
+    function inView(e) {
+        for (let i = 0; i < 5 && e; i++) {
+            const win = e.ownerDocument.defaultView;
+            if (!visible(e) || !win) return false;
+            const r = e.getBoundingClientRect();
+            if (!r.width || !r.height || r.bottom <= 0 || r.top >= win.innerHeight ||
+                r.right <= 0 || r.left >= win.innerWidth) return false;
+            if (win === window) return true;
+            if (win.location.origin !== location.origin) return false;
+            e = win.frameElement;
+        }
+        return false;
+    }
+    // Only reachable, visible same-origin documents. Open shadow roots share
+    // the containing document's origin. Bound work on deeply nested pages.
+    function* roots() {
+        const pending = [document];
+        let scanned = 0;
+        for (let i = 0; i < pending.length; i++) {
+            const root = pending[i];
+            yield root;
+            if (pending.length >= 24) continue;
+            for (const f of root.querySelectorAll('iframe,frame')) {
+                if (++scanned > 2048 || pending.length >= 24) break;
+                try {
+                    const d = f.contentDocument;
+                    if (d && d.location.origin === location.origin && inView(f)) pending.push(d);
+                } catch {} // Includes sandboxed and cross-origin frames.
+            }
+            const walker = document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT);
+            let e;
+            while (pending.length < 24 && ++scanned <= 2048 && (e=walker.nextNode())) {
+                if (e.shadowRoot && inView(e)) pending.push(e.shadowRoot);
+            }
+        }
+    }
+    function pageText(needle, wait) {
+        const pieces = [];
+        let size = 0;
+        for (const root of roots()) {
+            if (root.nodeType !== Node.DOCUMENT_NODE) continue;
+            const text = root.body?.innerText ?? '';
+            if (needle) {
+                const i = text.indexOf(needle);
+                if (i >= 0) return text.slice(Math.max(0, i-140), i+needle.length+250);
+            } else {
+                pieces.push(text.slice(0,12000-size));
+                size += text.length;
+                if (size >= 12000) break;
+            }
+        }
+        return needle ? (wait ? '' : 'No matching visible text') :
+            document.title.slice(0,512) + '\n' + pieces.join('\n');
+    }
+    if (action === 'read') return pageText(value,false);
+    if (action === 'wait') return pageText(value,true);
+    function inspect(needle='') {
         state.items.clear();
         const prefix = '@' + (++state.revision) + '.';
         const lines = [clean(document.title), 'scroll ' + Math.round(scrollY) + '/' +
             Math.max(0, document.documentElement.scrollHeight - innerHeight)];
         let size = 0, scanned = 0;
-        for (const e of document.querySelectorAll(controls)) {
+        scan: for (const root of roots()) for (const e of root.querySelectorAll(controls)) {
             if (++scanned > 512 || size >= 2300 || state.items.size >= 40) {
-                lines.push('… scroll or use read_page'); break;
+                lines.push('… use find or read_page'); break scan;
             }
             if (!visible(e) || e.matches(':disabled,[aria-disabled=true]') || !allowedLink(e)) continue;
-            const rect = e.getBoundingClientRect();
-            if (rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) continue;
+            if (!inView(e) || (needle && !label(e).toLowerCase().includes(needle))) continue;
             const id = prefix + (state.items.size + 1);
             const type = e.matches('a') ? 'link' : e.matches('button,[role=button],input[type=submit]') ? 'button' : e.type;
             let line = id + ' ' + type + ' ' + label(e);
@@ -43,7 +98,8 @@
             if (e.matches('select')) {
                 for (let i = 0; i < Math.min(8,e.options.length); i++) line += ' | ' + clean(e.options[i].label);
             }
-            if (size + line.length > 3000) { lines.push('…'); break; }
+            if (size + line.length > 3000) { lines.push('…'); break scan; }
+            if (e.type === 'file') line += ' [' + e.files.length + ' selected]';
             lines.push(line);
             size += line.length;
             state.items.set(id, [new WeakRef(e), identity(e)]);
@@ -51,6 +107,7 @@
         return lines.join('\n');
     }
     if (action === 'inspect') return inspect();
+    if (action === 'find') return inspect(value.toLowerCase());
     if (action === 'scroll') {
         if (!['up','down','top','bottom'].includes(value)) throw Error('Bad direction');
         const y = value === 'top' ? 0 : value === 'bottom' ? document.documentElement.scrollHeight :
@@ -63,7 +120,7 @@
         if (selector.startsWith('@')) {
             const ref = state.items.get(selector);
             e = ref?.[0].deref();
-            if (!e || identity(e) !== ref[1]) throw Error('Expired target');
+            if (!e || !inView(e) || identity(e) !== ref[1]) throw Error('Expired target');
         } else {
             const matches = document.querySelectorAll(selector);
             if (matches.length !== 1) throw Error('Use a unique selector');
@@ -75,11 +132,26 @@
     function safeButton(b) {
         if (!b.matches('button,[role=button],input[type=submit]') || b.matches('a,[download]')) return false;
         if (!b.form || b.type !== 'submit') return true;
-        const target = b.formTarget || b.form.target || document.querySelector('base')?.target;
+        const target = b.formTarget || b.form.target || b.ownerDocument.querySelector('base')?.target;
         const action = b.hasAttribute('formaction') ? b.formAction : b.form.action;
-        return (!target || target === '_self') && new URL(action, location.href).origin === location.origin;
+        return (!target || target === '_self') && new URL(action, b.ownerDocument.baseURI).origin === location.origin;
     }
     const e = resolve(selector);
+    if (action === 'choose_file') {
+        if (!selector.startsWith('@') || !e.matches('input[type=file]') || e.ownerDocument !== document ||
+            e.hasAttribute('webkitdirectory') || !inView(e)) throw Error('Choose a visible file input');
+        e.showPicker();
+        return 'File picker opened for the user. Do not submit until the user confirms.';
+    }
+    if (action === 'hover') {
+        const r=e.getBoundingClientRect();
+        const init={bubbles:true,composed:true,clientX:r.x+r.width/2,clientY:r.y+r.height/2};
+        for (const type of ['pointerover','mouseover','mouseenter','mousemove']) {
+            e.dispatchEvent(type === 'pointerover' ? new PointerEvent(type,init) :
+                new MouseEvent(type,{...init,bubbles:type!=='mouseenter'}));
+        }
+        return 'Hover events sent';
+    }
     if (action === 'click' && e.matches(buttons) && allowedLink(e) &&
         (!e.matches('button,input[type=submit]') || safeButton(e))) {
         e.click();
@@ -89,7 +161,7 @@
         !e.readOnly && !/password|one-time-code|cc-/.test(e.autocomplete)) {
         const [text, button] = action === 'type' ? [value] : JSON.parse(value);
         const submit = button == null ? null : resolve(button);
-        if (submit && (!safeButton(submit) || (e.form && e.form !== submit.form))) {
+        if (submit && (submit.ownerDocument !== e.ownerDocument || !safeButton(submit) || (e.form && e.form !== submit.form))) {
             throw Error('Choose a submit button on this form');
         }
         const key = submit && identity(submit);
@@ -103,8 +175,8 @@
             throw Error('Form changed after typing. Inspect before submitting.');
         }
         submit.click();
-        return 'Clicked once. Page text:\n' + clean(document.title) + '\n' +
-            (document.body?.innerText ?? '').slice(0, 1400);
+        return 'Clicked once. Page text:\n' + clean(e.ownerDocument.title) + '\n' +
+            (e.ownerDocument.body?.innerText ?? '').slice(0, 1400);
     }
     if (action === 'select' && e.matches('select:not([multiple])')) {
         const choices = Array.from(e.options).filter(o => o.label === value && !o.matches(':disabled'));

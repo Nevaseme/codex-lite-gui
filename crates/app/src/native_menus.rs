@@ -80,6 +80,8 @@ actions!(
         ToggleNavigationPanel,
         ToggleDebugPanel,
         ToggleBrowserPanel,
+        RefreshSavedChat,
+        ReleaseIdleChat,
     ]
 );
 
@@ -127,6 +129,8 @@ pub(crate) fn actions(root: Div, owner: &crate::Root, cx: &mut Context<crate::Ro
     let root = navigation::actions(root, owner, cx);
     #[cfg(windows)]
     let root = windows::attach(root, matches!(owner.state.route, crate::Route::Thread(_)))
+        .on_action(cx.listener(windows::refresh_chat))
+        .on_action(cx.listener(windows::release_chat))
         .on_action(cx.listener(crate::screenshot::windows_background::attach));
     let root = if active_thread(owner, cx).is_some() {
         root.on_action(cx.listener(|this, _: &TogglePinnedSummary, _, cx| {

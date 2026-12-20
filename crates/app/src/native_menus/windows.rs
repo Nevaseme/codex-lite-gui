@@ -113,6 +113,16 @@ pub(super) fn attach(root: Div, thread: bool) -> Div {
                 "Toggle changes",
                 Box::new(ToggleChangesPanel),
             ));
+            entries.push((
+                "履歴を再読み込み",
+                "Reload saved conversation",
+                Box::new(RefreshSavedChat),
+            ));
+            entries.push((
+                "実行環境を解放して引き継ぐ",
+                "Release idle session for handoff",
+                Box::new(ReleaseIdleChat),
+            ));
             entries.push(("チャット内を検索", "Find in chat", Box::new(FindInThread)));
         }
         show(window, cx, entries);
@@ -141,4 +151,99 @@ pub(super) fn attach(root: Div, thread: bool) -> Div {
             ],
         );
     })
+}
+
+use ui::toast::Toast;
+
+fn idle_view(root: &crate::Root, cx: &App) -> Option<(String, gpui::Entity<crate::ThreadView>)> {
+    let crate::Route::Thread(id) = &root.state.route else {
+        return None;
+    };
+    let view = root.thread.as_ref()?;
+    if root.host_id != "local"
+        || root.page.is_some()
+        || root.bridge.is_acp()
+        || root.automation_threads.contains(id)
+        || view.read(cx).id() != id
+        || view
+            .read(cx)
+            .turns()
+            .iter()
+            .any(|t| t.status == bridge::types::TurnStatus::InProgress)
+        || root.approvals.iter().any(|a| a.thread() == id)
+    {
+        return None;
+    }
+    Some((id.clone(), view.clone()))
+}
+
+pub(super) fn refresh_chat(
+    root: &mut crate::Root,
+    _: &RefreshSavedChat,
+    _: &mut Window,
+    cx: &mut Context<crate::Root>,
+) {
+    let Some((id, view)) = idle_view(root, cx) else {
+        root.toast(Toast::info("停止中のローカル会話で使用できます。"), cx);
+        return;
+    };
+    if root.loaded.contains(&id) {
+        root.toast(
+            Toast::info("引き継ぐには、先に実行環境を解放してください。"),
+            cx,
+        );
+        return;
+    }
+    let bridge = root.bridge.clone();
+    cx.spawn(async move |this, cx| {
+        let page = crate::routes::turns_page(&bridge, &id, None).await;
+        let _ = this.update(cx, |r, cx| {
+            if r.loaded.contains(&id) || idle_view(r, cx).as_ref().map(|s| &s.1) != Some(&view) {
+                return;
+            }
+            let message = match page {
+                Ok((turns, cursor)) if !turns.is_empty() => {
+                    if view.update(cx, |v, cx| v.refresh_saved_page(turns, cursor, cx)) {
+                        "最新の保存済み履歴を読み込みました。"
+                    } else {
+                        "処理が終わってから再度お試しください。"
+                    }
+                }
+                _ => "履歴を取得できませんでした。現在の表示を維持します。",
+            };
+            r.toast(Toast::info(message), cx);
+        });
+    })
+    .detach();
+}
+
+pub(super) fn release_chat(
+    root: &mut crate::Root,
+    _: &ReleaseIdleChat,
+    _: &mut Window,
+    cx: &mut Context<crate::Root>,
+) {
+    let Some((id, _)) = idle_view(root, cx) else {
+        root.toast(Toast::info("作業や承認が終わってから解放できます。"), cx);
+        return;
+    };
+    if !root.loaded.contains(&id) {
+        root.toast(Toast::info("現在は履歴のみ表示しています。"), cx);
+        return;
+    }
+    let bridge = root.bridge.clone();
+    cx.spawn(async move |this, cx| {
+        let verdict = bridge
+            .request::<_, Value>("lite/release", serde_json::json!({"threadId":id}))
+            .await;
+        let _ = this.update(cx, |r, cx| {
+            let message = if verdict.is_ok_and(|v| v["released"] == true) {
+                "実行環境を解放しました。別のアプリで開けるまで約1分かかる場合があります。"
+            } else {
+                "実行環境を維持しました。実行中の処理、接続、キューを確認してください。"
+            };
+            r.toast(Toast::info(message), cx);
+        });
+    })
+    .detach();
 }

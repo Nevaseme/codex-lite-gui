@@ -765,7 +765,7 @@ impl Composer {
             .id("send")
             .role(gpui::Role::Button)
             .aria_label(if voice {
-                "Start new voice chat"
+                crate::ja::tr("Start new voice chat")
             } else {
                 self.send_label()
             })
@@ -839,7 +839,7 @@ impl Composer {
         let send = if voice {
             crate::tooltip::tooltip(
                 send,
-                "Start new voice chat",
+                crate::ja::tr("Start new voice chat"),
                 None,
                 crate::tooltip::Side::Top,
             )

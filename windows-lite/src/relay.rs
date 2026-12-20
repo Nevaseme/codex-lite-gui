@@ -75,8 +75,11 @@ struct Call {
     peer: usize,
     id: Value,
     starting_thread: Option<String>,
+    opening_tools: Option<Box<str>>,
 }
 pub struct Hub {
+    pub(crate) tools: crate::chat_tools::Catalog,
+    idle: crate::idle::Idle,
     input: SyncSender<Value>,
     peers: HashMap<usize, Peer>,
     calls: HashMap<u64, Call>,
@@ -98,6 +101,8 @@ fn send(p: &Peer, v: &Value) -> bool {
 impl Hub {
     pub fn new(input: SyncSender<Value>) -> Self {
         Self {
+            tools: Default::default(),
+            idle: Default::default(),
             input,
             peers: HashMap::new(),
             calls: HashMap::new(),
@@ -127,9 +132,11 @@ impl Hub {
         self.peers.insert(peer, p);
     }
     pub fn disconnect(&mut self, id: usize) {
+        self.tools.detach(id);
         self.peers.remove(&id);
-        self.calls
-            .retain(|_, call| call.peer != id || call.starting_thread.is_some());
+        self.calls.retain(|_, call| {
+            call.peer != id || call.starting_thread.is_some() || call.opening_tools.is_some()
+        });
         if self.warming.as_ref().is_some_and(|(_, p, _)| *p == id) {
             self.warming = None;
             self.refreshed_skills = false;
@@ -216,8 +223,46 @@ impl Hub {
             self.incoming(v)
         }
     }
+    pub fn deliver(&self, id: usize, v: &Value) -> bool {
+        self.peers.get(&id).is_some_and(|p| p.live && send(p, v))
+    }
+    fn safe_to_release(&self, limit: usize) -> bool {
+        !self.ending
+            && !self.busy()
+            && self.mobile.is_none()
+            && self.peers.len() <= limit
+            && self.calls.is_empty()
+    }
+    pub fn manual_release(&mut self, peer: usize, v: &Value) -> Option<crate::idle::Check> {
+        if self.safe_to_release(1)
+            && let Some(id) = v["params"]["threadId"].as_str()
+            && let Some(c) = self
+                .idle
+                .begin(id.to_owned(), Some((peer, v["id"].clone())))
+        {
+            return Some(c);
+        }
+        self.deliver(peer, &json!({"id":v["id"],"result":{"released":false}}));
+        None
+    }
+    pub fn due_release(&mut self) -> Option<crate::idle::Check> {
+        if !self.safe_to_release(1) {
+            return None;
+        }
+        self.idle.due()
+    }
+    pub fn finish_release(&mut self, c: crate::idle::Check, ok: bool) {
+        let released = self.idle.finish(&c, ok);
+        if released {
+            self.broadcast(&json!({"method":"lite/threadReleased","params":{"threadId":c.thread}}));
+        }
+        if let Some((peer, id)) = c.manual {
+            self.deliver(peer, &json!({"id":id,"result":{"released":released}}));
+        }
+    }
     pub fn busy(&self) -> bool {
-        !self.waiting.is_empty()
+        self.tools.busy()
+            || !self.waiting.is_empty()
             || !self.active.is_empty()
             || self.calls.values().any(|c| c.starting_thread.is_some())
     }
@@ -266,6 +311,39 @@ impl Hub {
         if !p.live {
             return false;
         }
+        if v.get("method").is_none() && self.tools.answer(peer, &mut v) {
+            return true;
+        }
+        let mut opening_tools = None;
+        if v["method"] == "thread/resume" && v["params"].get("liteToolCatalog").is_some() {
+            let new = v["params"]["threadId"]
+                .as_str()
+                .is_some_and(|id| !self.tools.contains(id));
+            if self.tools.configure(peer, &mut v["params"]).is_err() {
+                return self.deliver(peer,&json!({"id":v["id"],"error":{"code":-32603,"message":"Cannot initialize local tools"}}));
+            }
+            if new
+                && let Some(id) = v["params"]["threadId"].as_str()
+                && self.tools.contains(id)
+            {
+                opening_tools = Some(Box::from(id));
+            }
+        }
+        if v["method"] == "lite/checkedUnsubscribe" {
+            let Some(tid) = v["params"]["threadId"].as_str() else {
+                return false;
+            };
+            let ticket = v["params"]["ticket"].as_u64().unwrap_or_default();
+            if !self.safe_to_release(2) || !self.idle.current(tid, ticket) {
+                return self.deliver(peer, &json!({"id":v["id"],"result":{"status":"skipped"}}));
+            }
+            v["method"] = json!("thread/unsubscribe");
+            v["params"].as_object_mut().unwrap().remove("ticket");
+        } else if let (Some(method), Some(tid)) =
+            (v["method"].as_str(), v["params"]["threadId"].as_str())
+        {
+            self.idle.observe(method, tid);
+        }
         // The CLI may initially list only built-in skills. Resolve installed
         // plug-ins before the first refresh, once per backend, including cold starts.
         if v["method"] == "skills/list" && !self.refreshed_skills && v["params"].is_object() {
@@ -303,13 +381,17 @@ impl Hub {
                     peer,
                     id,
                     starting_thread,
+                    opening_tools,
                 },
             );
         }
         let ticket = v["id"].as_u64();
         if self.input.try_send(v).is_err() {
-            if let Some(id) = ticket {
-                self.calls.remove(&id);
+            if let Some(id) = ticket
+                && let Some(c) = self.calls.remove(&id)
+                && let Some(tid) = c.opening_tools
+            {
+                self.tools.finish(&tid, true);
             }
             return false;
         }
@@ -329,9 +411,16 @@ impl Hub {
                     });
                 } else if self.finish_warmup(id) {
                     // Older servers may reject plugin/installed. Still list skills.
-                } else if let Some(call) = self.calls.remove(&id)
-                    && let Some(p) = self.peers.get(&call.peer)
-                {
+                } else if let Some(call) = self.calls.remove(&id) {
+                    // Failed handoff (e.g. another writer) has no thread/closed event.
+                    if v.get("error").is_some()
+                        && let Some(tid) = call.opening_tools
+                    {
+                        self.tools.finish(&tid, true);
+                    }
+                    let Some(p) = self.peers.get(&call.peer) else {
+                        return;
+                    };
                     v["id"] = call.id;
                     if !send(p, &v) {
                         self.peers.remove(&call.peer);
@@ -347,6 +436,7 @@ impl Hub {
         } else {
             match v["method"].as_str().unwrap_or_default() {
                 "turn/started" => {
+                    self.idle.started(thread);
                     if let Some(turn) = params["turn"]["id"].as_str() {
                         for call in self.calls.values_mut() {
                             if call.starting_thread.as_deref() == Some(thread) {
@@ -365,12 +455,16 @@ impl Hub {
                     if self.active.get(thread).map(String::as_str) == params["turn"]["id"].as_str()
                     {
                         self.active.remove(thread);
+                        self.tools.finish(thread, false);
+                        self.idle.completed(thread);
                     }
                 }
                 "serverRequest/resolved" => {
                     self.waiting.remove(&params["requestId"].to_string());
                 }
                 "thread/closed" => {
+                    self.idle.closed(thread);
+                    self.tools.finish(thread, true);
                     self.active.remove(thread);
                     self.waiting
                         .retain(|_, req| req["params"]["threadId"] != thread);
@@ -401,6 +495,89 @@ mod tests {
         h.incoming(json!({"id":0,"result":{}}));
         rx.recv().unwrap();
         (h, rx)
+    }
+    #[test]
+    fn resuming_with_compat_tools_uses_one_owner_and_no_history_rewrite() {
+        let (mut h, upstream) = server();
+        let owner = client(&mut h, 1);
+        let other = client(&mut h, 2);
+        let tid = "aaaaaaaa-0000-0000-0000-000000000000";
+        let tools = json!([{"name":"in_app_browser","tools":[{"name":"inspect","description":"inspect","inputSchema":{"type":"object"}}]}]);
+        assert!(h.request(1,json!({"id":1,"method":"thread/resume","params":{"threadId":tid,"liteToolCatalog":tools}})));
+        let request = upstream.recv().unwrap();
+        let auth =
+            request["params"]["config"]["mcp_servers.codex_lite"]["env"]["LITE_CHAT_KEY"].clone();
+        assert_eq!(auth.as_str().map(str::len), Some(64));
+        assert!(request["params"].get("liteToolCatalog").is_none());
+        assert!(request["params"].get("history").is_none());
+        assert!(request["params"].get("dynamicTools").is_none());
+        let call = json!({"lite":"invoke","thread":tid,"key":auth,"name":"browser_inspect","arguments":{}});
+        let shared = Arc::new(Mutex::new(h));
+        assert_eq!(crate::chat_tools::call(&shared, &call)["isError"], true);
+        shared
+            .lock()
+            .unwrap()
+            .active
+            .insert(tid.into(), "t1".into());
+        let mut wrong = call.clone();
+        wrong["key"] = json!("wrong");
+        assert_eq!(crate::chat_tools::call(&shared, &wrong)["isError"], true);
+        let handle = shared.clone();
+        let task = std::thread::spawn(move || crate::chat_tools::call(&handle, &call));
+        let p = owner
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        let req: Value = serde_json::from_str(&p).unwrap();
+        assert_eq!(req["params"]["threadId"], tid);
+        assert_eq!(req["params"]["turnId"], "t1");
+        assert_eq!(req["params"]["tool"], "inspect");
+        assert!(other.try_recv().is_err());
+        let reply = json!({"id":req["id"],"result":{"success":true,"contentItems":[{"type":"inputText","text":"test"}]}});
+        let mut h = shared.lock().unwrap();
+        h.request(2, reply.clone());
+        assert!(h.tools.busy());
+        h.request(1, reply);
+        assert!(!h.tools.busy());
+        drop(h);
+        let got = task.join().unwrap();
+        assert_eq!(got["content"][0]["text"], "test");
+        assert_eq!(got["isError"], false);
+        assert!(upstream.try_recv().is_err());
+    }
+    #[test]
+    fn failed_resume_forgets_provisional_tool_route() {
+        let (mut h, upstream) = server();
+        let _owner = client(&mut h, 1);
+        let tid = "aaaaaaaa-0000-0000-0000-000000000002";
+        let tools = json!([{"name":"read_thread_terminal","description":"read","inputSchema":{"type":"object"}}]);
+        assert!(h.request(1,json!({"id":1,"method":"thread/resume","params":{"threadId":tid,"liteToolCatalog":tools}})));
+        let msg = upstream.recv().unwrap();
+        assert!(h.tools.contains(tid));
+        h.disconnect(1);
+        h.line(json!({"id":msg["id"],"error":{"code":-32600,"message":"busy"}}).to_string());
+        assert!(!h.tools.contains(tid));
+        assert!(h.calls.is_empty());
+    }
+    #[test]
+    fn idle_release_skips_multiple_clients_and_pending_work() {
+        let (mut h, upstream) = server();
+        let r1 = client(&mut h, 1);
+        let _r2 = client(&mut h, 2);
+        let tid = "aaaaaaaa-0000-0000-0000-000000000001";
+        let msg = json!({"id":1,"params":{"threadId":tid}});
+        assert!(h.manual_release(1, &msg).is_none());
+        r1.recv().unwrap();
+        h.disconnect(2);
+        h.waiting.insert("pending".into(), Value::Null);
+        assert!(h.manual_release(1, &msg).is_none());
+        r1.recv().unwrap();
+        h.waiting.clear();
+        let c = h.manual_release(1, &msg).unwrap();
+        h.idle.started(tid);
+        assert!(h.request(1,json!({"id":2,"method":"lite/checkedUnsubscribe","params":{"threadId":tid,"ticket":c.ticket}})));
+        assert!(upstream.try_recv().is_err());
+        let denied: Value = serde_json::from_str(&r1.recv().unwrap()).unwrap();
+        assert_eq!(denied["result"]["status"], "skipped");
     }
     #[test]
     fn skills_are_refreshed_once_across_reattachments() {
