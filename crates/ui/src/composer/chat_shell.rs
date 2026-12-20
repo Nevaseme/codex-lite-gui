@@ -16,7 +16,7 @@ impl Composer {
         if self.permission != Permission::FullAccess {
             Some("Shell commands require Full access because they run outside the sandbox.")
         } else if [
-            self.pending_attachments > 0,
+            self.uploads.pending > 0,
             !self.attachments.is_empty(),
             !self.mentions.is_empty(),
             !self.diff_comments.is_empty(),

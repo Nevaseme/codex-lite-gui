@@ -541,7 +541,7 @@ pub struct Root {
     /// Docked under every open thread.
     thread_composer: Entity<Composer>,
     /// The unsent input of the threads the composer left, by thread id.
-    drafts: HashMap<String, ui::composer::Draft>,
+    drafts: HashMap<String, ParkedDraft>,
     /// The queued submission `Edit message` took back into the composer, until it is sent.
     queue_edit: Option<QueueEdit>,
     thread: Option<Entity<ThreadView>>,
@@ -5164,6 +5164,11 @@ impl Root {
                         this.navigation_epoch += 1;
                         this.sidebar_automation = None;
                         this.thread_run_settings.clear();
+                        this.drafts.clear();
+                        this.queue_edit = None;
+                        this.queue_pending = false;
+                        this.failed_queued.clear();
+                        this.deleted_queued.clear();
                         this.state.route = Route::Home;
                         this.toaster = cx.new(|_| Toaster::new());
                         for composer in [
@@ -5594,6 +5599,39 @@ impl Root {
         })
     }
 
+    /// Shell failures and edits that already removed a server-side message must
+    /// return to their original chat even when its composer has been rebound.
+    fn return_input(
+        &mut self,
+        id: &str,
+        side: Option<usize>,
+        mut input: ReturnedInput,
+        cx: &mut Context<Self>,
+    ) {
+        if self.owner(id, cx) == Some(side)
+            && let Some((_, composer)) = self.conversation(side)
+            && composer.read(cx).thread_id() == id
+        {
+            if input.place.is_some()
+                && let Some(slot) = self.queue_edit(side)
+            {
+                *slot = input.place.take();
+            }
+            composer.update(cx, |c, cx| input.restore(c, cx));
+        } else if side.is_none() {
+            let parked = self.drafts.entry(id.to_owned()).or_insert_with(|| ParkedDraft {
+                draft: ui::composer::Draft::from_text(
+                    self.state.drafts.get(id).cloned().unwrap_or_default(),
+                ),
+                ..Default::default()
+            });
+            if input.place.is_some() {
+                parked.place = input.place.take();
+            }
+            parked.returns.push(input);
+        }
+    }
+
     /// Keeps the composer's input as the draft of the thread it leaves and puts back the draft
     /// of thread `id`, as the original's per-thread `draftKey` does. A composer that showed no
     /// thread yet keeps its input (a restart's carried-over draft).
@@ -5602,26 +5640,36 @@ impl Root {
             .thread
             .as_ref()
             .map(|view| view.read(cx).id().to_owned());
-        let next = self.drafts.remove(id).unwrap_or_else(|| {
-            ui::composer::Draft::from_text(self.state.drafts.get(id).cloned().unwrap_or_default())
+        let next = self.drafts.remove(id).unwrap_or_else(|| ParkedDraft {
+            draft: ui::composer::Draft::from_text(
+                self.state.drafts.get(id).cloned().unwrap_or_default(),
+            ),
+            ..Default::default()
         });
-        let Some(previous) = previous else {
-            if self.thread_composer.read(cx).field_text().is_empty() {
-                self.thread_composer
-                    .update(cx, |c, cx| c.swap_draft(next, cx));
+        let place = std::mem::replace(&mut self.queue_edit, next.place);
+        let left = self.thread_composer.update(cx, |c, cx| {
+            let left = if previous.is_some() || c.field_text().is_empty() {
+                c.swap_draft(next.draft, cx)
+            } else {
+                ui::composer::Draft::default()
+            };
+            for input in next.returns {
+                input.restore(c, cx);
             }
-            return;
-        };
-        let left = self
-            .thread_composer
-            .update(cx, |c, cx| c.swap_draft(next, cx));
+            left
+        });
+        let Some(previous) = previous else { return };
         if left.is_empty() {
             self.state.drafts.remove(&previous);
         } else {
             self.state
                 .drafts
                 .insert(previous.clone(), left.text().to_owned());
-            self.drafts.insert(previous, left);
+            self.drafts.insert(previous, ParkedDraft {
+                draft: left,
+                place,
+                returns: Vec::new(),
+            });
         }
         self.state.save();
     }
@@ -5985,25 +6033,156 @@ impl Root {
             self.send_shell(side, s, window, cx);
             return;
         }
-        if s.ide_context
-            && retry.is_none()
-            && let Some((view, _)) = self.conversation(side)
-        {
-            // `/ide-context`: ask the IDE off the UI thread, then send with its context.
-            let root = view.read(cx).cwd().to_owned();
-            cx.spawn_in(window, async move |this, cx| {
-                let context = cx
-                    .background_executor()
-                    .spawn(async move { ide_context::fetch(&root) })
-                    .await;
-                this.update_in(cx, |this, window, cx| {
-                    this.send_inner(side, s, None, context, window, cx)
-                })
-            })
-            .detach();
+        let Some((view, composer)) = self.conversation(side) else {
+            return;
+        };
+        let id = view.read(cx).id().to_owned();
+        if side.is_none() && self.voice_text(&id, &s.text, cx) {
             return;
         }
-        self.send_inner(side, s, retry, None, window, cx);
+        let view = view.read(cx);
+        let bridge = self.bridge.clone();
+        let running = view
+            .turns()
+            .iter()
+            .rev()
+            .find(|turn| turn.status == TurnStatus::InProgress)
+            .map(|turn| turn.id.clone());
+        let queue = self.config["desktop"]["followUpQueueMode"] == "queue";
+        let retrying = retry.is_some();
+        // A shared editor can already be showing another thread when the IDE replies.
+        // Capture both the destination and its edit metadata before awaiting anything.
+        let ide_root =
+            (cfg!(unix) && s.ide_context && !retrying).then(|| view.cwd().to_owned());
+        let mut message = retry.unwrap_or_else(|| {
+            let place = self
+                .queue_edit(side)
+                .and_then(|edit| edit.take_if(|edit| edit.thread_id == id));
+            let mut input = user_input(&s);
+            input.extend(place.iter().flat_map(|edit| edit.extra.clone()));
+            let client_id = uuid_v4();
+            FailedQueuedMessage {
+                thread_id: id.clone(),
+                submission: QueuedSubmission {
+                    id: client_id.clone(),
+                    client_user_message_id: client_id,
+                    input,
+                },
+                settings: s,
+                place,
+            }
+        });
+        if retrying {
+            self.begin_queue_action(cx);
+        }
+        let settings_update = self.thread_settings_updates.get(&id).cloned();
+        let task = cx.spawn_in(window, async move |this, cx| -> Result<()> {
+            let result = async {
+                if let Some(root) = ide_root
+                    && let Some(context) = cx
+                        .background_executor()
+                        .spawn(async move { ide_context::fetch(&root) })
+                        .await
+                {
+                    let text = &mut message.submission.input[0]["text"];
+                    let original = text.as_str().unwrap_or_default().to_owned();
+                    *text = ide_context::prompt(original, &context).into();
+                }
+                if let Some(pending) = settings_update {
+                    let _ = pending.recv().await;
+                }
+                // Only sending must always acquire an executor. Read-only
+                // commands such as RefreshGoal intentionally pass false.
+                let resume = this.update(cx, |root, _| -> Result<bool> {
+                    anyhow::ensure!(
+                        Arc::ptr_eq(&root.bridge, &bridge) && root.login.is_none() && !root.logout_pending,
+                        "Session changed before send"
+                    );
+                    Ok(!root.loaded.contains(&id))
+                })??;
+                resume_if(resume, &bridge, &this, &id, cx).await?;
+                let input = &message.submission.input;
+                let Some(turn_id) = running.as_ref() else {
+                    return turn_start(
+                        &bridge,
+                        &id,
+                        &message.settings,
+                        input.clone(),
+                        Some(&message.submission.client_user_message_id),
+                    )
+                    .await;
+                };
+                let (method, params) = if queue {
+                    let params = json!({
+                        "threadId": id, "input": input,
+                        "clientUserMessageId": message.submission.client_user_message_id,
+                    });
+                    ("thread/queue/add", params)
+                } else {
+                    let params = json!({
+                        "threadId": id, "input": input, "expectedTurnId": turn_id,
+                        "clientUserMessageId": message.submission.client_user_message_id,
+                    });
+                    ("turn/steer", params)
+                };
+                let result = bridge.request::<_, Value>(method, params).await;
+                if queue
+                    && let (Ok(added), Some(edit)) = (&result, &message.place)
+                    && let Some(added) = added["queuedSubmission"]["id"].as_str()
+                    && let Err(error) = restore_place(&bridge, &id, added, edit).await
+                {
+                    eprintln!("codex-gpui: thread/queue/reorder: {error:#}");
+                }
+                result.map(drop)
+            }
+            .await;
+            this.update(cx, |this, cx| {
+                if !Arc::ptr_eq(&this.bridge, &bridge) || this.login.is_some() {
+                    return;
+                }
+                match &result {
+                    Ok(_) => {
+                        this.remove_failed_queued(&id, &message.submission.id, cx);
+                        if queue && running.is_some() {
+                            this.list_queue(id.clone(), cx);
+                        }
+                    }
+                    Err(_) => {
+                        // Never put an old request into a different chat or combine it
+                        // with a newer draft. Keep the exact input available for manual
+                        // Retry/Edit on the originating thread in those cases.
+                        let restore = !retrying
+                            && running.is_none()
+                            && message.settings.comment_images.is_empty()
+                            && this.owner(&id, cx) == Some(side)
+                            && composer.read(cx).can_restore_request(&id);
+                        if restore {
+                            if let Some(slot) = this.queue_edit(side) {
+                                *slot = message.place;
+                            }
+                            composer.update(cx, |c, cx| {
+                                c.restore_text(&message.settings.text, cx);
+                                c.drop_files(&message.settings.attachments, cx);
+                                for file in message.settings.context_files {
+                                    c.add_context_file(file, cx);
+                                }
+                            });
+                        } else {
+                            if !retrying {
+                                this.failed_queued.push(message);
+                            }
+                            this.refresh_failed_queued(&id, cx);
+                        }
+                        this.toast(Toast::danger("Error submitting message"), cx);
+                    }
+                }
+                if retrying {
+                    this.finish_queue_action(cx);
+                }
+            })?;
+            result
+        });
+        log_err(task, cx);
     }
 
     /// Resume only on actual text input, never on focus or restoring a saved draft.
@@ -6067,144 +6246,6 @@ impl Root {
             });
             drop(done);
         }).detach();
-    }
-
-    /// [`Self::send`] once the IDE's context (`ide`) is known.
-    fn send_inner(
-        &mut self,
-        side: Option<usize>,
-        s: Submission,
-        retry: Option<FailedQueuedMessage>,
-        ide: Option<ide_context::IdeContext>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((view, _)) = self.conversation(side) else {
-            return;
-        };
-        let id = view.read(cx).id().to_owned();
-        if side.is_none() && self.voice_text(&id, &s.text, cx) {
-            return;
-        }
-        let Some((view, composer)) = self.conversation(side) else {
-            return;
-        };
-        let view = view.read(cx);
-        let bridge = self.bridge.clone();
-        let running = view
-            .turns()
-            .iter()
-            .rev()
-            .find(|turn| turn.status == TurnStatus::InProgress)
-            .map(|turn| turn.id.clone());
-        let queue = self.config["desktop"]["followUpQueueMode"] == "queue";
-        let retrying = retry.is_some();
-        let message = retry.unwrap_or_else(|| {
-            let place = self
-                .queue_edit(side)
-                .and_then(|edit| edit.take_if(|edit| edit.thread_id == id));
-            let mut input = user_input(&s);
-            if let Some(context) = &ide {
-                let text = input[0]["text"].as_str().unwrap_or_default().to_owned();
-                input[0]["text"] = ide_context::prompt(text, context).into();
-            }
-            input.extend(place.iter().flat_map(|edit| edit.extra.clone()));
-            let client_id = uuid_v4();
-            FailedQueuedMessage {
-                thread_id: id.clone(),
-                submission: QueuedSubmission {
-                    id: client_id.clone(),
-                    client_user_message_id: client_id,
-                    input,
-                },
-                settings: s,
-                place,
-            }
-        });
-        if retrying {
-            self.begin_queue_action(cx);
-        }
-        let settings_update = self.thread_settings_updates.get(&id).cloned();
-        let task = cx.spawn_in(window, async move |this, cx| -> Result<()> {
-            let result = async {
-                if let Some(pending) = settings_update {
-                    let _ = pending.recv().await;
-                }
-                // Only sending must always acquire an executor. Read-only
-                // commands such as RefreshGoal intentionally pass false.
-                let resume = this.update(cx, |root, _| -> Result<bool> {
-                    anyhow::ensure!(Arc::ptr_eq(&root.bridge, &bridge), "Session changed before send");
-                    Ok(!root.loaded.contains(&id))
-                })??;
-                resume_if(resume, &bridge, &this, &id, cx).await?;
-                let input = &message.submission.input;
-                let Some(turn_id) = running.as_ref() else {
-                    return turn_start(
-                        &bridge,
-                        &id,
-                        &message.settings,
-                        input.clone(),
-                        Some(&message.submission.client_user_message_id),
-                    )
-                    .await;
-                };
-                let (method, params) = if queue {
-                    let params = json!({
-                        "threadId": id, "input": input,
-                        "clientUserMessageId": message.submission.client_user_message_id,
-                    });
-                    ("thread/queue/add", params)
-                } else {
-                    let params = json!({
-                        "threadId": id, "input": input, "expectedTurnId": turn_id,
-                        "clientUserMessageId": message.submission.client_user_message_id,
-                    });
-                    ("turn/steer", params)
-                };
-                let result = bridge.request::<_, Value>(method, params).await;
-                if queue
-                    && let (Ok(added), Some(edit)) = (&result, &message.place)
-                    && let Some(added) = added["queuedSubmission"]["id"].as_str()
-                    && let Err(error) = restore_place(&bridge, &id, added, edit).await
-                {
-                    eprintln!("codex-gpui: thread/queue/reorder: {error:#}");
-                }
-                result.map(drop)
-            }
-            .await;
-            this.update(cx, |this, cx| {
-                match &result {
-                    Ok(_) => {
-                        this.remove_failed_queued(&id, &message.submission.id, cx);
-                        if queue && running.is_some() {
-                            this.list_queue(id.clone(), cx);
-                        }
-                    }
-                    Err(_) => {
-                        if running.is_some() || retrying {
-                            if !retrying {
-                                this.failed_queued.push(message);
-                            }
-                            this.refresh_failed_queued(&id, cx);
-                        } else {
-                            if let Some(slot) = this.queue_edit(side) {
-                                *slot = message.place;
-                            }
-                            composer.update(cx, |c, cx| {
-                                c.restore_text(&message.settings.text, cx);
-                                c.drop_files(&message.settings.attachments, cx);
-                            });
-                        }
-                        this.toast(Toast::danger("Error submitting message"), cx);
-                    }
-                }
-                if retrying {
-                    this.finish_queue_action(cx);
-                }
-            })?;
-            result
-        });
-        log_err(task, cx);
     }
 
     fn failed_row(&self, thread_id: &str, id: &str) -> Option<&FailedQueuedMessage> {
@@ -6575,18 +6616,20 @@ impl Root {
         let task = cx.spawn_in(window, async move |this, cx| -> Result<()> {
             let result = take_queued(&bridge, &thread_id, &id, failed).await;
             this.update_in(cx, |this, window, cx| {
+                if !Arc::ptr_eq(&this.bridge, &bridge) || this.login.is_some() {
+                    return;
+                }
                 match &result {
                     Ok(true) => {
                         this.remove_failed_queued(&thread_id, &id, cx);
-                        if let Some(slot) = this.queue_edit(side) {
-                            *slot = Some(place);
+                        this.return_input(&thread_id, side, ReturnedInput {
+                            text, files: images, context_files, place: Some(place),
+                        }, cx);
+                        if this.owner(&thread_id, cx) == Some(side)
+                            && (side.is_some() || this.state.route == Route::Thread(thread_id.clone()))
+                        {
+                            window.focus(&composer.focus_handle(cx), cx);
                         }
-                        composer.update(cx, |c, cx| {
-                            c.load_queued(&text, &images, window, cx);
-                            for file in context_files {
-                                c.add_context_file(file, cx);
-                            }
-                        });
                     }
                     Ok(_) => {}
                     Err(_) => this.toast(Toast::danger("Couldn’t edit this queued message"), cx),
@@ -6967,12 +7010,12 @@ impl Root {
             if result.is_err() {
                 this.update(cx, |this, cx| {
                     edit.editor.update(cx, |editor, cx| editor.edit_failed(cx));
-                    if reverted {
-                        let (message, images) = (&edit.message, &edit.attachments);
-                        this.thread_composer.update(cx, |composer, cx| {
-                            composer.restore_text(message, cx);
-                            composer.drop_files(images, cx);
-                        });
+                    if reverted && Arc::ptr_eq(&this.bridge, &bridge) && this.login.is_none() {
+                        this.return_input(&edit.thread_id, None, ReturnedInput {
+                            text: edit.message,
+                            files: edit.attachments,
+                            ..Default::default()
+                        }, cx);
                     }
                     this.toast(Toast::danger("Failed to edit message"), cx);
                 })?;
@@ -9472,6 +9515,33 @@ fn split_input(input: &[Value]) -> (String, Vec<PathBuf>, Vec<Value>) {
         }
     }
     (text, images, extra)
+}
+
+#[derive(Default)]
+struct ParkedDraft {
+    draft: ui::composer::Draft,
+    place: Option<QueueEdit>,
+    returns: Vec<ReturnedInput>,
+}
+
+#[derive(Default)]
+struct ReturnedInput {
+    text: String,
+    files: Vec<PathBuf>,
+    context_files: Vec<PathBuf>,
+    place: Option<QueueEdit>,
+}
+
+impl ReturnedInput {
+    fn restore(self, composer: &mut Composer, cx: &mut Context<Composer>) {
+        if !self.text.is_empty() {
+            composer.restore_text(&self.text, cx);
+        }
+        composer.drop_files(&self.files, cx);
+        for file in self.context_files {
+            composer.add_context_file(file, cx);
+        }
+    }
 }
 
 /// A queued draft taken back by `Edit message`: where it stood in the queue, and the input

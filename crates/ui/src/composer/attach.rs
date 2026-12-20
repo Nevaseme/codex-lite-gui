@@ -32,6 +32,17 @@ pub(super) struct Attachment {
     persisted: bool,
 }
 
+// Allocate only while uploads are in flight. The completion queue moves
+// with a draft. Dropping it (including logout) invalidates late callbacks.
+type CompletedUploads = Rc<std::cell::RefCell<Vec<Result<Attachment, &'static str>>>>;
+
+#[derive(Default)]
+pub(super) struct Uploads {
+    pub(super) pending: usize,
+    pub(super) error: Option<&'static str>,
+    ready: Option<CompletedUploads>,
+}
+
 impl Attachment {
     pub fn file(path: PathBuf) -> Self {
         Self {
@@ -357,28 +368,39 @@ impl Composer {
         save: Task<Result<Attachment>>,
         cx: &mut Context<Self>,
     ) {
-        self.pending_attachments += 1;
-        self.attachment_error = None;
-        let generation = self.attachment_generation;
+        self.uploads.pending += 1;
+        self.uploads.error = None;
+        let batch = Rc::downgrade(self.uploads.ready.get_or_insert_with(Default::default));
         cx.spawn(async move |this, cx| {
             let result = save.await;
+            let Some(batch) = batch.upgrade() else { return };
+            batch.borrow_mut().push(result.map_err(|error| {
+                eprintln!("codex-gpui: {detail} could not be attached: {error}");
+                "Unable to upload file"
+            }));
             let _ = this.update(cx, |this, cx| {
-                if generation != this.attachment_generation {
-                    return;
+                if this.uploads.ready.as_ref().is_some_and(|r| Rc::ptr_eq(r, &batch)) {
+                    this.collect_uploads();
+                    cx.notify();
                 }
-                this.pending_attachments -= 1;
-                match result {
-                    Ok(attachment) => this.attachments.push(attachment),
-                    Err(error) => {
-                        eprintln!("codex-gpui: {detail} could not be attached: {error}");
-                        this.attachment_error = Some("Unable to upload file");
-                    }
-                }
-                cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    pub(super) fn collect_uploads(&mut self) {
+        let Some(ready) = &self.uploads.ready else { return };
+        for result in ready.borrow_mut().drain(..) {
+            self.uploads.pending -= 1;
+            match result {
+                Ok(attachment) => self.attachments.push(attachment),
+                Err(message) => self.uploads.error = Some(message),
+            }
+        }
+        if self.uploads.pending == 0 {
+            self.uploads.ready = None;
+        }
     }
 
     pub(crate) fn add_files(&mut self, cx: &mut Context<Self>) {
@@ -500,10 +522,10 @@ impl Composer {
     /// `composer.fileAttachment.uploadError`), or images for a text-only model
     /// (`composer.submit.imageInputsUnsupported`).
     pub fn upload_status(&self) -> Option<&'static str> {
-        if self.pending_attachments > 0 {
+        if self.uploads.pending > 0 {
             Some("Files uploading…")
-        } else if self.attachment_error.is_some() {
-            self.attachment_error
+        } else if self.uploads.error.is_some() {
+            self.uploads.error
         } else if self.current_model().is_some_and(|model| !model.images)
             && self
                 .attachments
@@ -1016,6 +1038,72 @@ mod tests {
     use gpui::AppContext as _;
 
     #[test]
+    fn uploads_finish_only_in_the_draft_that_started_them() {
+        let mut cx = gpui::HeadlessAppContext::new(textsys::text_system());
+        let composer = cx.new(|cx| Composer::new("Work with Codex", true, cx));
+        let first = composer.update(&mut cx, |c, cx| {
+            c.bind_thread("a");
+            c.queue_attachment("fixture", Task::ready(Ok(Attachment::file("a.png".into()))), cx);
+            c.bind_thread("b");
+            c.swap_draft(Draft::from_text("next".into()), cx)
+        });
+        cx.run_until_parked();
+        composer.update(&mut cx, |c, cx| {
+            assert!(c.attachments.is_empty(), "a.png leaked into the other chat");
+            assert_eq!(c.upload_status(), None);
+            assert!(!first.is_empty(), "pending files alone must keep a draft alive");
+            c.bind_thread("a");
+            let second = c.swap_draft(first, cx);
+            assert_eq!(second.text(), "next");
+            assert_eq!(c.upload_status(), None);
+            assert_eq!(c.take_submission(false).attachments, [PathBuf::from("a.png")]);
+        });
+    }
+
+    #[test]
+    fn pending_upload_does_not_block_another_chat_or_survive_logout() {
+        let mut cx = gpui::HeadlessAppContext::new(textsys::text_system());
+        let composer = cx.new(|cx| Composer::new("Work with Codex", true, cx));
+        composer.update(&mut cx, |c, cx| {
+            c.queue_attachment("fixture", Task::ready(Err(anyhow!("fixture"))), cx);
+            let first = c.swap_draft(Draft::default(), cx);
+            assert_eq!(c.upload_status(), None);
+            c.swap_draft(first, cx);
+            assert_eq!(c.upload_status(), Some("Files uploading…"));
+            c.clear_session(cx);
+        });
+        cx.run_until_parked();
+        composer.update(&mut cx, |c, _| {
+            assert_eq!(c.upload_status(), None);
+            assert!(c.attachments.is_empty());
+        });
+    }
+
+    #[test]
+    fn declined_request_never_refills_a_reused_or_busy_editor() {
+        let mut cx = gpui::HeadlessAppContext::new(textsys::text_system());
+        let composer = cx.new(|cx| Composer::new("Work with Codex", true, cx));
+        composer.update(&mut cx, |c, cx| {
+            c.bind_thread("original");
+            assert!(c.can_restore_request("original"));
+            c.bind_thread("other");
+            assert!(!c.can_restore_request("original"));
+            c.bind_thread("original");
+            c.set_text("次の依頼", cx);
+            assert!(!c.can_restore_request("original"));
+            c.set_text("", cx);
+            c.marked_range = Some(0..0);
+            assert!(!c.can_restore_request("original"));
+            c.marked_range = None;
+            c.add_context_file("next.txt".into(), cx);
+            assert!(!c.can_restore_request("original"));
+            c.swap_draft(Draft::default(), cx);
+            c.queue_attachment("fixture", Task::ready(Ok(Attachment::file("a.png".into()))), cx);
+            assert!(!c.can_restore_request("original"));
+        });
+    }
+
+    #[test]
     fn context_cards_preserve_the_draft_and_deduplicate_files() {
         #[cfg(target_os = "macos")]
         std::panic::set_hook(Box::new(|info| {
@@ -1094,10 +1182,10 @@ mod tests {
             composer.save_paste(Content::Text("remote paste".into()), cx);
         });
         run_until(&cx, || {
-            composer.read_with(&cx, |composer, _| composer.pending_attachments == 0)
+            composer.read_with(&cx, |composer, _| composer.uploads.pending == 0)
         });
         composer.read_with(&cx, |composer, _| {
-            assert!(composer.attachment_error.is_none(), "{:?}", composer.attachment_error);
+            assert!(composer.uploads.error.is_none(), "{:?}", composer.uploads.error);
             assert!(matches!(&composer.attachments[0].content, Content::Text(text) if text == "remote paste"));
         });
         let registries = REGISTRIES.lock();

@@ -1106,6 +1106,7 @@ struct EmbeddedField {
 /// for a thread the composer left ([`Composer::swap_draft`]).
 #[derive(Default)]
 pub struct Draft {
+    uploads: attach::Uploads,
     content: String,
     mentions: Vec<mention::Mention>,
     attachments: Vec<attach::Attachment>,
@@ -1128,7 +1129,10 @@ impl Draft {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.content.trim().is_empty() && self.attachments.is_empty()
+        self.content.trim().is_empty()
+            && self.attachments.is_empty()
+            && self.uploads.pending == 0
+            && self.uploads.error.is_none()
     }
 }
 
@@ -1173,9 +1177,8 @@ pub struct Composer {
     diff_comments: Vec<crate::screens::diff::panel::comments::Comment>,
     submitted_diff_comments: Vec<crate::screens::diff::panel::comments::Comment>,
     comments_close: Option<Task<()>>,
-    pending_attachments: usize,
+    uploads: attach::Uploads,
     attachment_generation: u64,
-    attachment_error: Option<&'static str>,
     /// `Unable to send message` after a submit that uploads block.
     blocked: Option<Entity<Confirmation>>,
     /// A file drag is over the composer's drop target (`data-composer-drag-active`).
@@ -1345,9 +1348,8 @@ impl Composer {
             diff_comments: Vec::new(),
             submitted_diff_comments: Vec::new(),
             comments_close: None,
-            pending_attachments: 0,
+            uploads: attach::Uploads::default(),
             attachment_generation: 0,
-            attachment_error: None,
             blocked: None,
             drag_active: false,
             drag_chat: false,
@@ -1922,7 +1924,7 @@ impl Composer {
         self.content.is_empty()
             && self.diff_comments.is_empty()
             && self.attachments.is_empty()
-            && self.pending_attachments == 0
+            && self.uploads.pending == 0
             && self.marked_range.is_none()
             && !self.running
             && self.approval.is_none()
@@ -2397,8 +2399,8 @@ impl Composer {
         self.attachments.clear();
         self.diff_comments.clear();
         self.submitted_diff_comments.clear();
-        self.pending_attachments = 0;
-        self.attachment_error = None;
+        self.uploads = attach::Uploads::default();
+        self.submitted.clear();
         self.context_menu = None;
         self.menu = None;
         self.reset_apps();
@@ -2411,7 +2413,9 @@ impl Composer {
     /// Takes the unsent input (text, mention chips, attachments, diff comments) out of a
     /// composer about to be replaced, as when the app-server restarts.
     pub fn take_draft(&mut self) -> Draft {
+        self.attachment_generation = self.attachment_generation.wrapping_add(1);
         Draft {
+            uploads: std::mem::take(&mut self.uploads),
             content: std::mem::take(&mut self.content),
             mentions: std::mem::take(&mut self.mentions),
             attachments: std::mem::take(&mut self.attachments),
@@ -2425,6 +2429,8 @@ impl Composer {
         self.set_text(&draft.content, cx);
         self.mentions = draft.mentions;
         self.attachments = draft.attachments;
+        self.uploads = draft.uploads;
+        self.collect_uploads();
         self.diff_comments = draft.diff_comments;
         cx.emit(DiffCommentsChanged(self.diff_comments.clone()));
     }
@@ -2463,7 +2469,9 @@ impl Composer {
     /// kept draft, and returns the ones replaced. Diff comments stay: the app keeps them per
     /// thread.
     pub fn swap_draft(&mut self, next: Draft, cx: &mut Context<Self>) -> Draft {
+        self.attachment_generation = self.attachment_generation.wrapping_add(1);
         let left = Draft {
+            uploads: std::mem::replace(&mut self.uploads, next.uploads),
             content: std::mem::take(&mut self.content),
             mentions: std::mem::take(&mut self.mentions),
             attachments: std::mem::take(&mut self.attachments),
@@ -2473,8 +2481,21 @@ impl Composer {
         self.set_text(&next.content, cx);
         self.mentions = next.mentions;
         self.attachments = next.attachments;
+        self.collect_uploads();
         self.history = next.history;
         left
+    }
+
+    /// A late refusal may only refill the empty composer that submitted the request.
+    pub fn can_restore_request(&self, thread: &str) -> bool {
+        self.thread_id == thread
+            && self.content.is_empty()
+            && self.attachments.is_empty()
+            && self.uploads.pending == 0
+            && self.uploads.error.is_none()
+            && self.diff_comments.is_empty()
+            && self.marked_range.is_none()
+            && !self.edit_pending
     }
 
     pub fn restore_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -4366,15 +4387,18 @@ mod tests {
                 composer
             })
             .unwrap();
+        // Dispatch the actual platform keystroke so the test also covers the
+        // GPUI secondary modifier mapping on Windows.
+        let modified = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
         for (setting, draft, key, sends) in [
             ("enter", "one", "enter", true),
             ("enter", "!ordinary prompt", "enter", true),
-            ("enter", "one\ntwo", "cmd-enter", true),
+            ("enter", "one\ntwo", modified, true),
             ("cmdIfMultiline", "one", "enter", true),
             ("cmdIfMultiline", "one\ntwo", "enter", false),
-            ("cmdIfMultiline", "one\ntwo", "cmd-enter", true),
+            ("cmdIfMultiline", "one\ntwo", modified, true),
             ("cmdAlways", "one", "enter", false),
-            ("cmdAlways", "one", "cmd-enter", true),
+            ("cmdAlways", "one", modified, true),
             ("cmdAlways", "one", "shift-enter", false),
             ("unknown", "one", "enter", true),
         ] {
@@ -4464,7 +4488,7 @@ mod tests {
             window
                 .update(cx, |composer, _, cx| {
                     composer.set_text("hi", cx);
-                    composer.pending_attachments = 1;
+                    composer.uploads.pending = 1;
                 })
                 .unwrap();
         });
@@ -4479,8 +4503,8 @@ mod tests {
         app.update(|cx| {
             window
                 .update(cx, |composer, _, _| {
-                    composer.pending_attachments = 0;
-                    composer.attachment_error = Some("Unable to upload file");
+                    composer.uploads.pending = 0;
+                    composer.uploads.error = Some("Unable to upload file");
                 })
                 .unwrap();
         });
@@ -4489,7 +4513,7 @@ mod tests {
         assert_eq!(press(&mut app, "escape"), (None, true, "hi".into()));
         app.update(|cx| {
             window
-                .update(cx, |composer, _, _| composer.attachment_error = None)
+                .update(cx, |composer, _, _| composer.uploads.error = None)
                 .unwrap();
         });
         assert_eq!(press(&mut app, "enter"), (None, true, String::new()));

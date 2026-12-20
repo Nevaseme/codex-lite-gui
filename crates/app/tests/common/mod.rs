@@ -281,13 +281,23 @@ impl Fx {
         lines: Vec<Value>,
         settings: app::host_settings::Settings,
     ) -> Result<Self> {
+        Self::captured_at(theme, size, lines, settings, Route::Home)
+    }
+
+    pub fn captured_at(
+        theme: &'static str,
+        size: (f32, f32),
+        lines: Vec<Value>,
+        settings: app::host_settings::Settings,
+        route: Route,
+    ) -> Result<Self> {
         let script = write_script(&lines)?;
         let log = env::var_os("CGX_REPLAY_REQUEST_LOG")
             .map(PathBuf::from)
             .unwrap_or_else(|| script.with_extension("log"));
         fs::write(&log, "")?;
         let (bridge, events) = Bridge::spawn(proxy_command(&script, &log)?)?;
-        let mut fx = Self::boot(theme, size, bridge, events, settings, Route::Home, true)?;
+        let mut fx = Self::boot(theme, size, bridge, events, settings, route, true)?;
         fx.log = Some(log);
         Ok(fx)
     }
@@ -977,6 +987,11 @@ const PROXY_BARRIER: &str = "proxy/barrier";
 /// must have a `#[test] fn proxy() { proxy_child() }`.
 fn proxy_command(script: &Path, log: &Path) -> Result<Command> {
     let mut cmd = Command::new(env::current_exe()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     // Quiet and uncaptured: libtest then prints only a "running 1 test" line to stdout,
     // which the bridge skips as unparsable, before the proxy's JSON lines.
     cmd.args(["--exact", "proxy", "--nocapture", "--quiet"])

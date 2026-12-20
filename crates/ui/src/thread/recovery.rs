@@ -402,7 +402,12 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let title = error_title(error, retrying, self.usage_limit_notice);
+        let mut title = error_title(error, retrying, self.usage_limit_notice);
+        if !retrying && crate::ja::enabled()
+            && let Some(hint) = rejected_chatgpt_model(&title)
+        {
+            title = hint;
+        }
         let details = match (
             (title != error.message).then_some(error.message.as_str()),
             error.additional_details.as_deref(),
@@ -544,6 +549,22 @@ impl ThreadView {
     }
 }
 
+/// Describe that particular attempt, including when viewing an old turn.
+/// A historical rejection does not say which models are available today.
+fn rejected_chatgpt_model(message: &str) -> Option<String> {
+    let model = message.trim().strip_prefix("The '")?.strip_suffix(
+        "' model is not supported when using Codex with a ChatGPT account.",
+    )?;
+    if model.is_empty() || model.len() > 96
+        || !model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._:/".contains(&b))
+    {
+        return None;
+    }
+    Some(format!(
+        "この送信では、ChatGPTアカウントで {model} を使えませんでした。再送する場合は入力欄のモデルを確認してください。"
+    ))
+}
+
 fn error_title(
     error: &bridge::types::TurnError,
     retrying: bool,
@@ -636,6 +657,24 @@ mod tests {
             title("Source failure", Value::Null, false),
             "Source failure"
         );
+    }
+
+    #[test]
+    fn model_rejection_is_about_one_attempt_and_keeps_the_details() {
+        let raw = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
+        let body = json!({"error":{"message":raw}}).to_string();
+        let error = TurnError {
+            message: body.clone(),
+            codex_error_info: None,
+            additional_details: None,
+        };
+        let message = error_title(&error, false, UsageLimitNotice::RetryLater);
+        assert_eq!(error.message, body);
+        assert_eq!(message, raw);
+        let hint = super::rejected_chatgpt_model(&message).unwrap();
+        assert!(hint.contains("この送信") && hint.contains("gpt-6.3-astra"));
+        assert!(super::rejected_chatgpt_model("Model unavailable").is_none());
+        assert!(super::rejected_chatgpt_model(&raw.replace("gpt-6.3-astra", "two lines\nhere")).is_none());
     }
 
     #[test]

@@ -55,7 +55,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((view, composer)) = self.conversation(side) else {
+        let Some((view, _)) = self.conversation(side) else {
             return;
         };
         let id = view.read(cx).id().to_owned();
@@ -69,10 +69,15 @@ impl Root {
             .await;
             if result.is_err() {
                 this.update(cx, |this, cx| {
-                    composer.update(cx, |composer, cx| {
-                        composer.restore_text(&submission.text, cx);
-                        composer.drop_files(&submission.attachments, cx);
-                    });
+                    if !Arc::ptr_eq(&this.bridge, &bridge) || this.login.is_some() {
+                        return;
+                    }
+                    this.return_input(&id, side, crate::ReturnedInput {
+                        text: submission.text,
+                        files: submission.attachments,
+                        context_files: submission.context_files,
+                        place: None,
+                    }, cx);
                     this.toast(ui::toast::Toast::danger("Error submitting message"), cx);
                 })?;
             }
