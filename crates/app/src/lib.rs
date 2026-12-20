@@ -6096,7 +6096,6 @@ impl Root {
             return;
         };
         let view = view.read(cx);
-        let resume = !self.loaded.contains(&id);
         let bridge = self.bridge.clone();
         let running = view
             .turns()
@@ -6137,6 +6136,12 @@ impl Root {
                 if let Some(pending) = settings_update {
                     let _ = pending.recv().await;
                 }
+                // Only sending must always acquire an executor. Read-only
+                // commands such as RefreshGoal intentionally pass false.
+                let resume = this.update(cx, |root, _| -> Result<bool> {
+                    anyhow::ensure!(Arc::ptr_eq(&root.bridge, &bridge), "Session changed before send");
+                    Ok(!root.loaded.contains(&id))
+                })??;
                 resume_if(resume, &bridge, &this, &id, cx).await?;
                 let input = &message.submission.input;
                 let Some(turn_id) = running.as_ref() else {
@@ -9260,15 +9265,12 @@ async fn resume_if(
     id: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    #[cfg(not(windows))]
     if !resume {
         return Ok(());
     }
     #[cfg(windows)]
     let done = loop {
-        // Recheck after settings/other sends have finished. Idle release may
-        // have invalidated the snapshot taken when the user clicked Send.
-        let _ = resume;
+        // Another sender or the prewarm task may already own this resume.
         let (done, barrier) = this.update(cx, |root, _| -> Result<_> {
             anyhow::ensure!(std::ptr::eq(root.bridge.as_ref(), bridge), "Session changed during resume");
             if root.loaded.contains(id) {
@@ -10228,12 +10230,14 @@ impl Render for Root {
                 && !self.has_dialog() && matches!(&self.state.route, Route::Thread(current) if current==id)
                 && let Some(thread) = self.thread.as_ref().map(|v| v.read(cx))
                 && thread.id() == id.as_str() && thread.turns().len() == 2
-                && thread.turns().iter().all(|t| t.status == TurnStatus::Completed && !t.items.is_empty())
+                && thread.turns().iter().all(|t| t.status != TurnStatus::InProgress && !t.items.is_empty())
             {
+                let successful = thread.turns().iter().filter(|t| t.status == TurnStatus::Completed).count();
                 FRAME.call_once(|| {
-                    window.on_next_frame(|_, _| {
+                    window.on_next_frame(move |_, _| {
                         if let Some(profile) = std::env::var_os("APPDATA") {
-                            let marker = std::path::PathBuf::from(profile).join("codex-gpui").join("qa-history-frame-2");
+                            let marker = std::path::PathBuf::from(profile).join("codex-gpui")
+                                .join(format!("qa-history-frame-2-success-{successful}"));
                             let _ = std::fs::File::create_new(marker);
                         }
                     });

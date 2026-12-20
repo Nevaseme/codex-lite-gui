@@ -1,6 +1,6 @@
 # Run in PowerShell 7 -NoProfile -STA. Use only disposable local data.
 [CmdletBinding()]
-param([ValidateSet('Excel','Word','PowerPoint')][string]$Application = 'Excel')
+param([ValidateSet('Excel','Word','PowerPoint')][string]$Application = 'Excel',[switch]$CheckPreviews)
 $ErrorActionPreference = 'Stop'
 $exe = @{ Excel = 'EXCEL'; Word = 'WINWORD'; PowerPoint = 'POWERPNT' }[$Application]
 if (Get-Process -Name $exe -ErrorAction SilentlyContinue) { throw 'Office is in use' }
@@ -44,7 +44,6 @@ try {
         $path = Join-Path $root 'fixture.xlsx'
         $doc.SaveAs($path,51)
         $sheet.Range('C2').Value2 = 23.0
-        $target = 'Items!B2'
         $window = $app.Hwnd
         $target = 'Items!XFE1'
         Test-Request '2' '3' 2
@@ -54,6 +53,8 @@ try {
         Test-Request '2' '3' 0
         Test-Request '2' '4' 2
         function Test-Workbook {
+            $values=@($doc.Sheets.Item('Items').ChartObjects().Item(1).Chart.SeriesCollection(1).Values)
+            if($values[0] -ne 69) {throw 'Chart did not reflect formula result'}
             if ($doc.Sheets.Item('Items').Range('D2').Value2 -ne 69 -or
                 $doc.Sheets.Item('Items').Range('C2').Value2 -ne 23 -or
                 $doc.Sheets.Item('Items').ChartObjects().Count -ne 1 -or
@@ -66,6 +67,7 @@ try {
         $doc.Close($false)
         $doc = $app.Workbooks.Open($path)
         Test-Workbook
+        if($CheckPreviews){$doc.ExportAsFixedFormat(0,(Join-Path $root 'fixture.pdf'))}
     } elseif ($Application -eq 'Word') {
         $doc = $app.Documents.Add()
         $doc.Content.Text = "keep`runchanged`rfinal"
@@ -74,13 +76,17 @@ try {
         $doc.Range(0,4).Text = 'unsaved'
         $window = $app.ActiveWindow.Hwnd
         $target = 'paragraph:2'
-        Test-Request 'unchanged' 'edited' 0
+        [void]$doc.Bookmarks.Add('Fixture', $doc.Range(8,12))
+        Test-Request 'unchanged' '拒否' 2
+        $doc.Bookmarks.Item('Fixture').Delete()
+        Test-Request 'unchanged' '変更済み' 0
         Test-Request 'unchanged' 'retry' 2
-        if ($doc.Saved -or $doc.Content.Text -ne "unsaved`redited`rfinal`r") {throw 'Wrong text'}
+        if ($doc.Saved -or $doc.Content.Text -ne "unsaved`r変更済み`rfinal`r") {throw 'Wrong text'}
         $doc.Save()
         $doc.Close(0)
         $doc = $app.Documents.Open($path)
-        if ($doc.Content.Text -ne "unsaved`redited`rfinal`r") {throw 'Wrong saved text'}
+        if ($doc.Content.Text -ne "unsaved`r変更済み`rfinal`r") {throw 'Wrong saved text'}
+        if($CheckPreviews){$doc.ExportAsFixedFormat((Join-Path $root 'fixture.pdf'),17)}
     } else {
         # PowerPoint exposes no usable window handle for a windowless deck.
         $doc = $app.Presentations.Add(-1)
@@ -93,14 +99,20 @@ try {
         $doc.Slides.Add(2,12).Shapes.AddTextbox(1,20,20,300,100).TextFrame.TextRange.Text = 'other'
         $window = (Get-Process POWERPNT).MainWindowHandle.ToInt64()
         $target = "slide:1:shape:$($shape.Id)"
-        Test-Request 'before' 'after' 0
+        Test-Request 'before' '編集後' 0
         Test-Request 'before' 'retry' 2
-        if ($doc.Saved -or $shape.TextFrame.TextRange.Text -ne 'after') {throw 'Wrong shape'}
+        if ($doc.Saved -or $shape.TextFrame.TextRange.Text -ne '編集後') {throw 'Wrong shape'}
         $doc.Save()
         $doc.Close()
         $doc = $app.Presentations.Open($path,0,0,0)
-        if ($doc.Slides.Item(1).Shapes.Item(1).TextFrame.TextRange.Text -ne 'after' -or
+        if ($doc.Slides.Item(1).Shapes.Item(1).TextFrame.TextRange.Text -ne '編集後' -or
             $doc.Slides.Item(2).Shapes.Item(1).TextFrame.TextRange.Text -ne 'other') {throw 'Wrong saved shapes'}
+        if($CheckPreviews){$doc.SaveCopyAs((Join-Path $root 'fixture.pdf'),32)}
+    }
+    if($CheckPreviews){
+        $env:LITE_OFFICE_FIXTURE=$path
+        & "$PSScriptRoot\..\..\target\preview-windows.exe" --ignored --exact saved_office_file --nocapture
+        if ($LASTEXITCODE){throw 'Preview failed'}
     }
     Write-Output "$Application fixture verified"
 } finally {

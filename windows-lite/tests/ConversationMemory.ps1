@@ -1,8 +1,9 @@
-# Run from pwsh -File, one process per build. Requires an idle, completed test thread.
+# Run from pwsh -File, one process per build. Requires two ended, nonempty turns.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][guid]$ThreadId,
+    [ValidateRange(0,2)][int]$SuccessfulTurns=2,
     [ValidateRange(1,5)][int]$Launches=5,
     [string]$OutputDirectory=(Join-Path $PSScriptRoot '../../target/measurements')
 )
@@ -58,14 +59,14 @@ for ($i=1;$i -le $Launches;$i++) {
         if ($status.pid -ne $service.Id -or $status.clients -ne 1 -or $status.busy -or ![WindowSmoke]::IsWindowVisible($hwnd)){throw 'Not idle or not visible'}
         $log=Get-Content -Raw "$root\methods.log"
         if ($log -notmatch 'thread/turns/list' -or $log -match 'turn/start|thread/resume') {throw 'Expected read-only history'}
-        if (!(Test-Path -LiteralPath "$profileDir\qa-history-frame-2")) {
-            throw 'Two completed turns did not reach the next UI frame'
+        if (!(Test-Path -LiteralPath "$profileDir\qa-history-frame-2-success-$SuccessfulTurns")) {
+            throw 'Expected history and successful turn count did not reach the next UI frame'
         }
         if (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($ui.Id) AND Name='msedgewebview2.exe'"){throw 'Unexpected browser at idle'}
         & "$PSScriptRoot\..\Measure.ps1" -LiteBinDirectory $binDirectory -Label "history$i" -Seconds 60 -Rounds 1 -Interval 5 -OutputDirectory $dest.FullName | Where-Object Run -Match 'Lite' | Format-Table
         $watch.Cancel()
         $newTerminal=$windows.GetAwaiter().GetResult()
-        [pscustomobject]@{Launch=$i;BrokerReadyMs=$broker;GuiHandleMs=$window;NewTerminal=$newTerminal} |
+        [pscustomobject]@{Launch=$i;BrokerReadyMs=$broker;GuiHandleMs=$window;SuccessfulTurns=$SuccessfulTurns;NewTerminal=$newTerminal} |
             Export-Csv -Append -NoTypeInformation -LiteralPath "$dest\starts.csv"
         if ($newTerminal){throw 'A new terminal was seen'}
     } finally {
