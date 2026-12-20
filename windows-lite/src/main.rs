@@ -51,6 +51,37 @@ fn streams_large_images_and_flushes_small_frames() {
     assert_eq!(lines, [image, next]);
 }
 
+// Keep the asynchronous scheduler small on many-core machines. This is a
+// default for the Lite app-server child, never a process-wide environment edit.
+// Blocking work uses a separate pool. Respect inherited settings verbatim.
+fn configure_workers(cmd: &mut Command, cpus: Option<usize>, configured: bool, keep: bool) {
+    const LIMIT: usize = 4;
+    if !configured && !keep && cpus.is_some_and(|n| n > LIMIT) {
+        cmd.env("TOKIO_WORKER_THREADS", LIMIT.to_string());
+    }
+}
+
+#[test]
+fn worker_default_only_applies_to_large_unconfigured_runtimes() {
+    for (cpus, configured, keep, expected) in [
+        (None, false, false, None),
+        (Some(1), false, false, None),
+        (Some(4), false, false, None),
+        (Some(22), true, false, None),
+        (Some(22), false, true, None),
+        (Some(22), false, false, Some("4")),
+    ] {
+        let mut command = Command::new("codex.exe");
+        configure_workers(&mut command, cpus, configured, keep);
+        let changes: Vec<_> = command.get_envs().collect();
+        assert_eq!(changes.len(), usize::from(expected.is_some()));
+        if let Some(value) = expected {
+            assert_eq!(changes[0].0, "TOKIO_WORKER_THREADS");
+            assert_eq!(changes[0].1.unwrap(), value);
+        }
+    }
+}
+
 fn serve() -> io::Result<()> {
     let path = shared::socket()?;
     fs::create_dir_all(path.parent().unwrap())?;
@@ -65,6 +96,12 @@ fn serve() -> io::Result<()> {
     let cli = engine::choose()?;
     let mut command = Command::new(cli);
     command.arg("app-server");
+    configure_workers(
+        &mut command,
+        thread::available_parallelism().ok().map(usize::from),
+        env::var_os("TOKIO_WORKER_THREADS").is_some(),
+        env::var_os("CODEX_LITE_KEEP_WORKERS").is_some(),
+    );
     let policy = plugins::apply(&mut command);
     background::apply(&mut command);
     if let Some((node, entry)) = kiro::cached_server() {

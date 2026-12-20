@@ -7,6 +7,8 @@ param([Parameter(Mandatory)][guid]$ThreadId,
       [switch]$RequireHistoryFrame,
       [switch]$HomeView,
       [switch]$SmallWindow,
+      [switch]$DemandProfile,
+      [switch]$ShowBehind,
       [switch]$NoHeapOptimization)
 $ErrorActionPreference='Stop'
 if(Get-Process -Name codex-session,codex-gpui,codex-lite-gui -ErrorAction SilentlyContinue){throw 'Lite in use'}
@@ -24,7 +26,7 @@ $dest=New-Item -ItemType Directory -Path "$env:CODEX_GPUI_CWD\target\measurement
 Add-Type -Path "$PSScriptRoot\Footprint.cs"
 function Get-TestStatus {& $agent status 2>$null |ConvertFrom-Json}
 function Get-Snapshot {
-    $all=Get-CimInstance Win32_Process -Property Name,ProcessId,ParentProcessId,CreationDate,PrivatePageCount
+    $all=Get-CimInstance Win32_Process -Property Name,ProcessId,ParentProcessId,CreationDate,PrivatePageCount,ThreadCount
     $ids=@{($ui.Id)=$ui.StartTime;($service.Id)=$service.StartTime}
     do {
         $changed=$false
@@ -47,14 +49,17 @@ function Get-Snapshot {
             $shared=[long]$shared+[long]$g.SharedUsage
         }
     }
-    $total=0L;$private=0L;$miss=0;$engine=0L
+    $total=0L;$private=0L;$miss=0;$engine=0L;$cliThreads=0
     foreach($item in $all){
         $id=[int]$item.ProcessId
         if(!$ids.ContainsKey($id)){continue}
         if(!$perf.ContainsKey($id)){$miss++}
         $total+=$perf[$id]
         $private+=[long]$item.PrivatePageCount
-        if($item.Name -eq 'codex.exe'){$engine+=$perf[$id]}
+        if($item.Name -eq 'codex.exe'){
+            $engine+=$perf[$id]
+            $cliThreads+=[int]$item.ThreadCount
+        }
     }
     if([WindowSmoke]::Find($ui.Id) -ne $hw -or ![WindowSmoke]::IsWindowVisible($hw)){throw 'Not shown'}
     $m=[LiteFootprint]::Sample($ui,$hw)
@@ -65,6 +70,10 @@ function Get-Snapshot {
         Dedicated=[math]::Round($total/1MB,2);Commit=[math]::Round($private/1MB,2)
         SharedGpu=if($null -ne $shared){[math]::Round($shared/1MB,2)}
         Cli=[math]::Round($engine/1MB,2);Gui=[math]::Round($perf[$ui.Id]/1MB,2)
+        Session=[math]::Round($perf[$service.Id]/1MB,2)
+        Other=[math]::Round(($total-$engine-$perf[$ui.Id]-$perf[$service.Id])/1MB,2)
+        DemandProfile=[bool]$DemandProfile;CliThreads=$cliThreads;Behind=[bool]$ShowBehind
+        FreeMiB=[math]::Round((Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory).FreePhysicalMemory/1024,2)
         GuiPrivate=$m[0];GuiImages=$m[1];GuiMapped=$m[2];GuiLarge=$m[3];GuiSmall=$m[4];GuiShareable=$m[5]
         Home=[bool]$HomeView;Small=[bool]$SmallWindow;KeepHeap=[bool]$NoHeapOptimization
         RegionKiB=[LiteFootprint]::LargeRegions
@@ -84,7 +93,11 @@ for($i=1;$i -le $Rounds;$i++){
         if($HomeView){$settings.route='Home'}
         if($SmallWindow){$settings.width=940;$settings.height=640}
         $settings |ConvertTo-Json|Set-Content -LiteralPath "$d\state.json" -Encoding utf8NoBOM
-        @{'lite-close'='backend';'seen-model-upgrade-list'=@('gpt-6.1-sol','gpt-6.1','gpt-6.3-astra','gpt-6.3','gpt-6','gpt-5.5','gpt-5.4','gpt-5.3-codex')}|ConvertTo-Json|Set-Content -Encoding utf8NoBOM -LiteralPath "$d\host-settings.json"
+        $preferences=@{'lite-close'='backend';'seen-model-upgrade-list'=@('gpt-6.1-sol','gpt-6.1','gpt-6.3-astra','gpt-6.3','gpt-6','gpt-5.5','gpt-5.4','gpt-5.3-codex')}
+        if($DemandProfile){
+            $preferences['lite-plugin-modes']=@{'firebase@openai-curated-remote'='demand';'build-ios-apps@openai-curated-remote'='off'}
+        }
+        $preferences|ConvertTo-Json -Depth 4|Set-Content -Encoding utf8NoBOM -LiteralPath "$d\host-settings.json"
         $ui=$null;$hw=0;$service=$null
         $clock=[Diagnostics.Stopwatch]::StartNew()
         try {
@@ -103,7 +116,11 @@ for($i=1;$i -le $Rounds;$i++){
                 $hw=[WindowSmoke]::Find($ui.Id)
                 if($ui.HasExited -or $clock.Elapsed.TotalSeconds -gt 40){throw 'No GUI'}
             }until($hw -ne 0)
-            [void][WindowSmoke]::ShowWindowAsync($hw,4)
+            if($ShowBehind){
+                if(![WindowSmoke]::ShowBehind($hw)){throw 'Could not show test window behind other windows'}
+            }else{
+                [void][WindowSmoke]::ShowWindowAsync($hw,4)
+            }
             do{
                 Start-Sleep -Milliseconds 80
                 $log=Get-Content -LiteralPath "$root\methods.log" -Raw
