@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$Build,
       [Parameter(Mandatory)][string]$Catalog,
       [ValidateRange(1,3)][int]$Cycles=1,
       [switch]$DraftOnly,
+      [switch]$CheckLaunchers,
       [switch]$WithoutCompatibilityTools,
       [ValidateRange(8,180)][int]$IdleSeconds=20,
       [ValidateRange(10,600)][int]$ObserveSeconds=90)
@@ -72,10 +73,12 @@ function Save-Tree([string]$stage){
             $k=[int]$n.ProcessId
             if($tree[$k] -ne $n.CreationDate){continue}
             $labels[$k]=switch -Regex ($n.CommandLine){
+                'xcodebuildmcp' {'XcodeBuildMCP';break}
+                'firebase-tools' {'Firebase MCP';break}
+                'node_repl' {'Node REPL JS';break}
                 'npm-cli|npx-cli|\\npm\\bin' {'npm launcher';break}
                 'kiro-mcp-server' {'Kiro MCP';break}
                 'context7' {'Context7';break}
-                'node_repl' {'Node REPL JS';break}
                 'mcp' {'Other MCP';break}
                 default {'Node.js'}
             }
@@ -145,8 +148,10 @@ try {
         Send-Frame 'lite/draftActivity' @{threadId=$id}
         $timer.Restart()
         Save-Tree 'resumed'
+        if($CheckLaunchers){Save-Tree 'launchers'}
         Start-Sleep -Seconds 4
         Save-Tree 'draft'
+        if($CheckLaunchers){Start-Sleep -Seconds 8; Save-Tree 'steady'}
         if($DraftOnly){Write-Host "Resume $ms ms. Draft-only test."; break}
         while($timer.Elapsed.TotalSeconds -lt $IdleSeconds+4){Start-Sleep -Milliseconds 300}
         # An individual thread/read may reattach to the conversation. Only

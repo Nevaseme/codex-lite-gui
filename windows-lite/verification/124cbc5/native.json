@@ -1,0 +1,627 @@
+[
+  {
+    "route": "cua-driver",
+    "round": 1,
+    "init_ms": 73.746,
+    "ready_ms": 78.064,
+    "cold_ms": 254.182,
+    "warm_ms": [
+      70.047,
+      57.152,
+      97.131,
+      77.551,
+      73.763,
+      67.088,
+      55.648
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 12.379
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 14.168
+    }
+  },
+  {
+    "route": "windows-background",
+    "round": 1,
+    "init_ms": 63.501,
+    "ready_ms": 76.043,
+    "cold_ms": 312.58,
+    "warm_ms": [
+      80.604,
+      80.943,
+      92.163,
+      88.76,
+      94.087,
+      87.76,
+      76.562
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 9.871
+    },
+    "active": {
+      "processes": 4,
+      "uss_mib": 26.027
+    }
+  },
+  {
+    "route": "rust",
+    "round": 1,
+    "init_ms": 102.328,
+    "ready_ms": 109.749,
+    "cold_ms": 447.555,
+    "warm_ms": [
+      79.446,
+      84.08,
+      111.787,
+      93.91,
+      85.831,
+      108.099,
+      88.088
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 1.676
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 23.082
+    }
+  },
+  {
+    "route": "bound",
+    "round": 1,
+    "init_ms": 36.539,
+    "ready_ms": 41.478,
+    "cold_ms": 685.731,
+    "warm_ms": [
+      122.791,
+      95.319,
+      131.48,
+      159.093,
+      143.515,
+      136.857,
+      144.955
+    ],
+    "content_bytes": 2343,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 1.641
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 27.02
+    }
+  },
+  {
+    "route": "buttons",
+    "round": 1,
+    "init_ms": 43.419,
+    "ready_ms": 50.527,
+    "cold_ms": 53.175,
+    "warm_ms": [
+      0.456,
+      0.38,
+      0.347,
+      0.336,
+      0.37,
+      0.35,
+      0.732
+    ],
+    "content_bytes": 168,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 1.641
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 1.734
+    }
+  },
+  {
+    "route": "windows-background",
+    "round": 2,
+    "init_ms": 86.596,
+    "ready_ms": 105.322,
+    "cold_ms": 363.406,
+    "warm_ms": [
+      88.453,
+      103.099,
+      79.579,
+      62.011,
+      72.099,
+      85.107,
+      82.953
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 9.906
+    },
+    "active": {
+      "processes": 4,
+      "uss_mib": 25.906
+    }
+  },
+  {
+    "route": "rust",
+    "round": 2,
+    "init_ms": 32.129,
+    "ready_ms": 35.667,
+    "cold_ms": 432.242,
+    "warm_ms": [
+      79.36,
+      84.143,
+      77.393,
+      65.603,
+      55.349,
+      78.144,
+      88.646
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 1.645
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 23.113
+    }
+  },
+  {
+    "route": "bound",
+    "round": 2,
+    "init_ms": 36.524,
+    "ready_ms": 40.034,
+    "cold_ms": 562.81,
+    "warm_ms": [
+      102.869,
+      93.084,
+      97.52,
+      95.743,
+      102.097,
+      104.792,
+      119.769
+    ],
+    "content_bytes": 2343,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 2.41
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 27.074
+    }
+  },
+  {
+    "route": "buttons",
+    "round": 2,
+    "init_ms": 42.778,
+    "ready_ms": 51.507,
+    "cold_ms": 54.489,
+    "warm_ms": [
+      0.912,
+      0.675,
+      0.736,
+      0.595,
+      0.58,
+      0.617,
+      0.455
+    ],
+    "content_bytes": 168,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 2.426
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 1.754
+    }
+  },
+  {
+    "route": "cua-driver",
+    "round": 2,
+    "init_ms": 75.577,
+    "ready_ms": 83.3,
+    "cold_ms": 198.839,
+    "warm_ms": [
+      81.804,
+      59.705,
+      68.581,
+      56.681,
+      82.756,
+      64.411,
+      68.356
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 12.254
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 13.914
+    }
+  },
+  {
+    "route": "rust",
+    "round": 3,
+    "init_ms": 29.747,
+    "ready_ms": 32.934,
+    "cold_ms": 379.448,
+    "warm_ms": [
+      84.695,
+      82.192,
+      81.876,
+      84.449,
+      69.254,
+      87.226,
+      80.727
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 1.633
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 23.098
+    }
+  },
+  {
+    "route": "bound",
+    "round": 3,
+    "init_ms": 29.744,
+    "ready_ms": 33.14,
+    "cold_ms": 733.723,
+    "warm_ms": [
+      142.748,
+      107.029,
+      133.17,
+      124.224,
+      117.555,
+      131.097,
+      146.628
+    ],
+    "content_bytes": 2343,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 2.418
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 27.004
+    }
+  },
+  {
+    "route": "buttons",
+    "round": 3,
+    "init_ms": 43.262,
+    "ready_ms": 49.826,
+    "cold_ms": 52.676,
+    "warm_ms": [
+      1.242,
+      0.776,
+      0.633,
+      0.601,
+      0.843,
+      0.632,
+      0.658
+    ],
+    "content_bytes": 168,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 2.406
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 1.699
+    }
+  },
+  {
+    "route": "cua-driver",
+    "round": 3,
+    "init_ms": 88.603,
+    "ready_ms": 94.139,
+    "cold_ms": 201.726,
+    "warm_ms": [
+      80.474,
+      67.248,
+      54.881,
+      56.915,
+      69.64,
+      74.688,
+      65.247
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 12.078
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 13.875
+    }
+  },
+  {
+    "route": "windows-background",
+    "round": 3,
+    "init_ms": 75.992,
+    "ready_ms": 92.628,
+    "cold_ms": 368.367,
+    "warm_ms": [
+      95.975,
+      93.745,
+      68.711,
+      76.856,
+      64.134,
+      82.929,
+      83.394
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 9.871
+    },
+    "active": {
+      "processes": 4,
+      "uss_mib": 26.031
+    }
+  },
+  {
+    "route": "bound",
+    "round": 4,
+    "init_ms": 32.828,
+    "ready_ms": 37.297,
+    "cold_ms": 801.358,
+    "warm_ms": [
+      132.18,
+      132.208,
+      135.827,
+      135.005,
+      139.846,
+      129.79,
+      133.718
+    ],
+    "content_bytes": 2343,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 2.402
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 27.066
+    }
+  },
+  {
+    "route": "buttons",
+    "round": 4,
+    "init_ms": 47.098,
+    "ready_ms": 51.921,
+    "cold_ms": 54.493,
+    "warm_ms": [
+      0.472,
+      0.337,
+      0.3,
+      0.296,
+      0.269,
+      0.266,
+      0.286
+    ],
+    "content_bytes": 168,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 2.406
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 1.691
+    }
+  },
+  {
+    "route": "cua-driver",
+    "round": 4,
+    "init_ms": 82.479,
+    "ready_ms": 89.324,
+    "cold_ms": 205.435,
+    "warm_ms": [
+      89.877,
+      63.546,
+      64.79,
+      70.47,
+      70.714,
+      68.914,
+      85.887
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 12.258
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 13.895
+    }
+  },
+  {
+    "route": "windows-background",
+    "round": 4,
+    "init_ms": 64.277,
+    "ready_ms": 79.583,
+    "cold_ms": 360.296,
+    "warm_ms": [
+      81.572,
+      73.07,
+      76.41,
+      68.425,
+      87.293,
+      69.261,
+      58.554
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 9.906
+    },
+    "active": {
+      "processes": 4,
+      "uss_mib": 25.219
+    }
+  },
+  {
+    "route": "rust",
+    "round": 4,
+    "init_ms": 45.297,
+    "ready_ms": 52.059,
+    "cold_ms": 411.559,
+    "warm_ms": [
+      80.736,
+      64.086,
+      73.578,
+      76.731,
+      68.773,
+      70.779,
+      77.328
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 2.41
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 22.863
+    }
+  },
+  {
+    "route": "buttons",
+    "round": 5,
+    "init_ms": 37.726,
+    "ready_ms": 45.314,
+    "cold_ms": 47.819,
+    "warm_ms": [
+      0.857,
+      0.863,
+      0.652,
+      0.554,
+      0.57,
+      0.569,
+      0.603
+    ],
+    "content_bytes": 168,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 2.414
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 1.703
+    }
+  },
+  {
+    "route": "cua-driver",
+    "round": 5,
+    "init_ms": 80.674,
+    "ready_ms": 88.232,
+    "cold_ms": 218.006,
+    "warm_ms": [
+      79.216,
+      79.563,
+      70.333,
+      74.948,
+      79.679,
+      63.024,
+      62.599
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 12.805
+    },
+    "active": {
+      "processes": 2,
+      "uss_mib": 13.879
+    }
+  },
+  {
+    "route": "windows-background",
+    "round": 5,
+    "init_ms": 63.193,
+    "ready_ms": 78.846,
+    "cold_ms": 340.894,
+    "warm_ms": [
+      105.781,
+      102.222,
+      90.163,
+      74.535,
+      75.871,
+      76.814,
+      68.544
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 9.922
+    },
+    "active": {
+      "processes": 4,
+      "uss_mib": 25.117
+    }
+  },
+  {
+    "route": "rust",
+    "round": 5,
+    "init_ms": 32.833,
+    "ready_ms": 37.402,
+    "cold_ms": 349.483,
+    "warm_ms": [
+      86.091,
+      84.623,
+      93.978,
+      82.973,
+      80.742,
+      66.482,
+      59.731
+    ],
+    "content_bytes": 907,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 1.633
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 22.875
+    }
+  },
+  {
+    "route": "bound",
+    "round": 5,
+    "init_ms": 30.33,
+    "ready_ms": 33.695,
+    "cold_ms": 724.222,
+    "warm_ms": [
+      119.864,
+      129.886,
+      133.946,
+      146.813,
+      135.861,
+      131.936,
+      131.602
+    ],
+    "content_bytes": 2343,
+    "discovery": {
+      "processes": 2,
+      "uss_mib": 1.648
+    },
+    "active": {
+      "processes": 6,
+      "uss_mib": 27.035
+    }
+  }
+]
