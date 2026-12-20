@@ -425,6 +425,10 @@ impl Composer {
                 return;
             }
             if attach && text.encode_utf16().take(5000).count() == 5000 {
+                #[cfg(windows)]
+                if !self.thread_id.is_empty() {
+                    cx.emit(super::DraftActivity);
+                }
                 self.save_paste(attach::Content::Text(text), cx);
             } else {
                 self.insert(&text, window, cx);
@@ -946,6 +950,10 @@ impl EntityInputHandler for Composer {
         cx: &mut Context<Self>,
     ) {
         self.cancel_dictation(cx);
+        #[cfg(windows)]
+        if !new_text.is_empty() && !self.thread_id.is_empty() && self.plain_field.is_none() {
+            cx.emit(super::DraftActivity);
+        }
         let new_selected_range_utf16 = if self.document_field && new_text.contains('\r') {
             new_selected_range_utf16.map(|range| normalized_range(new_text.encode_utf16(), range))
         } else {

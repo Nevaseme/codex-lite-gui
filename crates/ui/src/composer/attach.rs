@@ -308,6 +308,11 @@ impl Composer {
         self.attachment_generation
     }
 
+    #[cfg(windows)]
+    pub fn attach_window_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.save_paste(Content::Text(text), cx);
+    }
+
     pub fn attach_png(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         self.save_paste(
             Content::Image(Arc::new(gpui::Image::from_bytes(

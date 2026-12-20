@@ -56,6 +56,13 @@ fn mtime_ms(path: &Path) -> Result<u64> {
 
 /// Matches the original's optional `maxBytes`; omitting it reads the complete file.
 pub(super) fn binary(params: &Value) -> Result<Value> {
+    Ok(match raw_file(params)? {
+        Some((bytes, path)) => binary_value(&bytes, &path),
+        None => json!({"contentsBase64": null}),
+    })
+}
+
+fn raw_file(params: &Value) -> Result<Option<(Vec<u8>, PathBuf)>> {
     let path = scoped_path(params)?;
     let limit = params
         .get("maxBytes")
@@ -67,20 +74,27 @@ pub(super) fn binary(params: &Value) -> Result<Value> {
         .transpose()?;
     let bytes = if let Some(limit) = limit {
         if fs::metadata(&path)?.len() > limit {
-            return Ok(json!({"contentsBase64": null}));
+            return Ok(None);
         }
         let mut bytes = Vec::new();
         fs::File::open(&path)?
             .take(limit.saturating_add(1))
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > limit {
-            return Ok(json!({"contentsBase64": null}));
+            return Ok(None);
         }
         bytes
     } else {
         fs::read(&path)?
     };
-    Ok(binary_value(&bytes, &path))
+    Ok(Some((bytes, path)))
+}
+
+/// Local viewer only. Enforce the same workspace scope and read limit as the wire endpoint.
+pub(super) fn preview_bytes(params: &Value) -> Result<(Vec<u8>, Option<String>)> {
+    let (bytes, path) = raw_file(params)?.context("このファイルはプレビューの上限（32 MiB）を超えています。")?;
+    let mime = binary_mime(&bytes, &path).map(str::to_owned);
+    Ok((bytes, mime))
 }
 
 pub(super) fn git_binary(params: &Value) -> Result<Value> {
@@ -95,7 +109,14 @@ pub(super) fn git_binary(params: &Value) -> Result<Value> {
 
 fn binary_value(bytes: &[u8], path: &Path) -> Value {
     let mut result = json!({"contentsBase64": STANDARD.encode(bytes)});
-    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if let Some(mime) = binary_mime(bytes, path) {
+        result["mimeType"] = mime.into();
+    }
+    result
+}
+
+fn binary_mime(bytes: &[u8], path: &Path) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"\xff\xd8\xff") {
         Some("image/jpeg")
@@ -113,9 +134,5 @@ fn binary_value(bytes: &[u8], path: &Path) -> Value {
         Some("image/svg+xml")
     } else {
         None
-    };
-    if let Some(mime) = mime {
-        result["mimeType"] = mime.into();
     }
-    result
 }

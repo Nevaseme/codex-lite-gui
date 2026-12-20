@@ -79,6 +79,8 @@ pub(in crate::host) fn read_file_version(params: &Value) -> Result<Option<Vec<u8
         "{revision}:{}",
         path.to_str().context("Git file path must be UTF-8")?
     );
+    #[cfg(windows)]
+    let spec = spec.replace('\\', "/");
     if let Some(limit) = params.get("maxBytes") {
         let limit = limit
             .as_u64()

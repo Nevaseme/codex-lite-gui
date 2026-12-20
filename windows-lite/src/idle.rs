@@ -43,6 +43,16 @@ impl Default for Idle {
 }
 
 impl Idle {
+    /// Activity never carries the draft. It renews just the local idle deadline.
+    pub fn editing(&mut self, id: &str) {
+        if self.delay.is_zero() || !crate::mobile::valid_thread_id(id)
+            || self.user_turns.contains(id) || self.realtime.contains(id) {
+            return;
+        }
+        self.invalidate(id);
+        self.schedule_at(id, Instant::now() + self.delay);
+    }
+
     pub fn observe(&mut self, method: &str, id: &str) {
         if !crate::mobile::valid_thread_id(id) {
             return;
@@ -206,6 +216,26 @@ pub fn check(h: Shared, c: Check) {
 mod tests {
     use super::*;
     const ID: &str = "00000000-0000-0000-0000-000000000000";
+    #[test]
+    fn drafting_without_sending_is_releasable_but_never_during_work() {
+        let mut s = Idle { delay: Duration::from_secs(60), ..Idle::default() };
+        s.editing(ID);
+        assert!(s.schedule.contains_key(ID));
+        s.schedule_at(ID, Instant::now());
+        s.editing(ID);
+        assert!(s.due().is_none());
+        s.observe("turn/start",ID);
+        s.editing(ID);
+        assert!(s.schedule.is_empty());
+        s.completed(ID);
+        assert!(s.schedule.contains_key(ID));
+        s.observe("thread/realtime/start", ID);
+        s.editing(ID);
+        assert!(s.schedule.is_empty());
+        s.closed(ID);
+        s.editing("bad!");
+        assert!(s.schedule.is_empty());
+    }
     #[test]
     fn intervening_work_revokes_idle_ticket() {
         for method in [

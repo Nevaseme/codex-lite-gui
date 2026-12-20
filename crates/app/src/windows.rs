@@ -167,8 +167,10 @@ struct Entry {
 struct Windows {
     entries: HashMap<WindowId, Entry>,
     last_primary: Option<WindowId>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     primary_active_at: Option<std::time::Instant>,
+    #[cfg(windows)]
+    returned_after_idle: Option<std::time::Instant>,
 }
 impl Global for Windows {}
 
@@ -277,8 +279,15 @@ pub fn open<V: Render + 'static>(
                     && entry.kind == Kind::Primary
                 {
                     let windows = cx.global_mut::<Windows>();
-                    // Set on activation and on deactivation: the last moment it was active.
-                    #[cfg(target_os = "macos")]
+                    // A capture just after returning to Lite should account for
+                    // the time the user spent away from the primary window.
+                    #[cfg(windows)]
+                    if window.is_window_active() {
+                        windows.returned_after_idle = windows.primary_active_at
+                            .is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(60))
+                            .then(std::time::Instant::now);
+                    }
+                    #[cfg(any(windows, target_os = "macos"))]
                     {
                         windows.primary_active_at = Some(std::time::Instant::now());
                     }
@@ -534,18 +543,24 @@ pub fn primary(cx: &App) -> Option<AnyWindowHandle> {
 
 /// Whether a primary window is active, or was within `within`: the original's
 /// `wasPrimaryWindowFocusedWithin`.
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn primary_active_within(within: std::time::Duration, cx: &mut App) -> bool {
     let recent = cx
         .try_global::<Windows>()
         .and_then(|windows| windows.primary_active_at)
         .is_some_and(|at| at.elapsed() <= within);
-    recent
+    #[cfg(windows)]
+    return recent && !cx.try_global::<Windows>()
+        .and_then(|windows| windows.returned_after_idle)
+        .is_some_and(|at| at.elapsed() <= std::time::Duration::from_secs(5));
+    #[cfg(not(windows))]
+    { recent
         || primary(cx).is_some_and(|handle| {
             handle
                 .update(cx, |_, window, _| window.is_window_active())
                 .unwrap_or(false)
         })
+    }
 }
 
 /// `primary` as a typed root, opening a hidden primary when none exists: the

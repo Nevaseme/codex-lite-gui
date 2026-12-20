@@ -103,7 +103,7 @@ impl Drop for Apartment {
 #[path = "windows_scene.rs"]
 mod scene;
 use scene::Control;
-pub(crate) use scene::{Cache, Scene};
+pub(crate) use scene::{Cache, Operation, Scene};
 pub use scene::{LocalAnnotator, Node};
 
 fn read(
@@ -119,6 +119,7 @@ fn read(
                 && !child.CurrentIsOffscreen()?.as_bool(),
             "Hidden element"
         );
+        let mut scroll_percent = None;
         let role = match child.CurrentControlType()? {
             UIA_ButtonControlTypeId => "button",
             UIA_CheckBoxControlTypeId => "checkbox",
@@ -129,6 +130,25 @@ fn read(
             UIA_TextControlTypeId => "text",
             UIA_ListItemControlTypeId => "item",
             UIA_EditControlTypeId => "edit",
+            UIA_StatusBarControlTypeId => "status",
+            UIA_ListControlTypeId | UIA_TreeControlTypeId | UIA_DataGridControlTypeId => {
+                let Ok(p) =
+                    child.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                else {
+                    return Ok(None);
+                };
+                if !p.CurrentVerticallyScrollable().is_ok_and(|v| v.as_bool()) {
+                    return Ok(None);
+                }
+                let Ok(percent) = p.CurrentVerticalScrollPercent() else {
+                    return Ok(None);
+                };
+                if !(0.0..=100.0).contains(&percent) {
+                    return Ok(None);
+                }
+                scroll_percent = Some(percent.to_bits());
+                "scroll"
+            }
             UIA_DocumentControlTypeId => anyhow::bail!("Document excluded"),
             _ => return Ok(None),
         };
@@ -165,6 +185,9 @@ fn read(
             child.CurrentName()?.to_string()
         };
         let display = short(&name, 68);
+        if matches!(role, "scroll" | "status") && display.trim().is_empty() {
+            return Ok(None);
+        }
         ensure!(!display.trim().is_empty(), "No label");
         let r = child.CurrentBoundingRectangle()?;
         ensure!(r.left < r.right && r.top < r.bottom, "Empty bounds");
@@ -198,7 +221,8 @@ fn read(
             }
             _ => "",
         };
-        let id = if role != "text" {
+        let label_only = matches!(role, "text" | "status");
+        let id = if !label_only {
             child
                 .CurrentAutomationId()
                 .map(|s| s.to_string())
@@ -208,7 +232,7 @@ fn read(
         };
         let identity = short(&id, 128);
         let actionable =
-            name == display && id == identity && role != "text" && status != " unavailable";
+            name == display && id == identity && !label_only && status != " unavailable";
         Ok(Some(Control {
             node: Node {
                 role,
@@ -219,6 +243,7 @@ fn read(
             },
             identity,
             actionable,
+            scroll_percent,
         }))
     }
 }
@@ -226,13 +251,13 @@ fn read(
 pub(crate) enum Request<'a> {
     Inspect,
     Button(&'a str),
-    Act(&'a Scene, usize, Option<&'a str>),
+    Act(&'a Scene, usize, &'a Operation),
 }
 
 pub(crate) fn run(target: &Target, request: Request<'_>) -> Result<Option<Scene>> {
     target.validate()?;
-    if let Request::Act(scene, n, text) = &request {
-        scene.action(*n, text.is_some())?;
+    if let Request::Act(scene, n, op) = &request {
+        scene.action(*n, op)?;
     }
     // SAFETY: All COM interfaces are dropped before their apartment.
     unsafe {
@@ -268,7 +293,7 @@ pub(crate) fn run(target: &Target, request: Request<'_>) -> Result<Option<Scene>
                     }
                     Err(_) => continue,
                 };
-                if matches!(c.node.role, "item" | "tab" | "menu") {
+                if matches!(c.node.role, "item" | "tab" | "menu" | "scroll" | "status") {
                     queue.push_back(child.clone());
                 }
                 let wanted = match request {
@@ -294,15 +319,15 @@ pub(crate) fn run(target: &Target, request: Request<'_>) -> Result<Option<Scene>
         }
         target.validate()?;
         ensure!(!found.is_empty(), "No accessible controls. No input sent.");
-        let text = match request {
+        let op = match request {
             Request::Inspect => return Ok(Some(Scene::new(target.clone(), found, partial))),
             Request::Button(_) => {
                 ensure!(!partial, "Partial tree. Inspect and use a ref.");
-                None
+                &Operation::Act
             }
-            Request::Act(scene, _, text) => {
+            Request::Act(scene, _, op) => {
                 scene.validate(target, &found, partial)?;
-                text
+                op
             }
         };
         let (child, at) = candidate.context("Missing control. Inspect again.")?;
@@ -318,6 +343,16 @@ pub(crate) fn run(target: &Target, request: Request<'_>) -> Result<Option<Scene>
             scene.fresh()?;
         }
         match control.node.role {
+            "scroll" => {
+                let amount = match op {
+                    Operation::ScrollUp => ScrollAmount_LargeDecrement,
+                    Operation::ScrollDown => ScrollAmount_LargeIncrement,
+                    _ => anyhow::bail!("Missing scroll direction"),
+                };
+                child
+                    .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)?
+                    .Scroll(ScrollAmount_NoAmount, amount)?;
+            }
             "checkbox" => child
                 .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)?
                 .Toggle()?,
@@ -344,7 +379,10 @@ pub(crate) fn run(target: &Target, request: Request<'_>) -> Result<Option<Scene>
                         && !pattern.CurrentIsReadOnly()?.as_bool(),
                     "Protected input"
                 );
-                pattern.SetValue(&::windows::core::BSTR::from(text.context("Missing text")?))?;
+                let Operation::Fill(text) = op else {
+                    anyhow::bail!("Missing text")
+                };
+                pattern.SetValue(&::windows::core::BSTR::from(text.as_str()))?;
             }
             "button" | "menu" | "link" => child
                 .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?
@@ -357,4 +395,26 @@ pub(crate) fn run(target: &Target, request: Request<'_>) -> Result<Option<Scene>
 
 pub(crate) fn inspect(target: &Target) -> Result<Scene> {
     run(target, Request::Inspect)?.context("No observation")
+}
+
+pub(crate) fn act(
+    before: &Scene,
+    n: usize,
+    op: &Operation,
+    annotator: Option<&dyn LocalAnnotator>,
+) -> Result<(String, Option<Scene>)> {
+    run(before.window(), Request::Act(before, n, op))?;
+    if !op.check_after() {
+        return Ok(("Sent once. Verify via changes.".into(), None));
+    }
+    // Never repeat an input if the window changed or a provider became unavailable.
+    let Ok(mut after) = inspect(before.window()) else {
+        return Ok((
+            "Sent once. Same-window check unavailable. Do not repeat.".into(),
+            None,
+        ));
+    };
+    after.annotate(annotator, Some(before));
+    let report = after.report(Some(before));
+    Ok((format!("Sent once.\n{report}"), Some(after)))
 }

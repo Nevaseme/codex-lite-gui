@@ -28,10 +28,26 @@ pub(super) struct Control {
     // Never forwarded to the model. Distinguishes otherwise identical controls.
     pub identity: String,
     pub actionable: bool,
+    // Preserve the provider's exact value for revalidation. Reports round it for display.
+    pub scroll_percent: Option<u64>,
 }
 pub trait LocalAnnotator: Send + Sync {
     /// Called off the UI thread. Return (one-based row, short description).
     fn describe(&self, nodes: &[&Node]) -> Result<Vec<(usize, String)>>;
+}
+
+pub(crate) enum Operation {
+    Act,
+    ActAndCheck,
+    Fill(String),
+    ScrollUp,
+    ScrollDown,
+}
+
+impl Operation {
+    pub fn check_after(&self) -> bool {
+        matches!(self, Self::ActAndCheck | Self::ScrollUp | Self::ScrollDown)
+    }
 }
 
 #[derive(Debug)]
@@ -64,19 +80,35 @@ impl Scene {
         ensure!(self.born.elapsed() < TTL, "State expired. Inspect again.");
         Ok(())
     }
-    pub fn action(&self, index: usize, typing: bool) -> Result<(&'static str, &Node)> {
+    pub fn action(&self, index: usize, op: &Operation) -> Result<(&'static str, &Node)> {
         self.fresh()?;
         let c = self
             .rows
             .get(index.checked_sub(1).context("Bad ref")?)
             .context("Unknown ref")?;
         ensure!(c.actionable && c.node.enabled, "Read-only control");
-        let verb = match (c.node.role, typing) {
-            ("button" | "menu" | "link", false) => "実行",
-            ("checkbox", false) => "切り替え",
-            ("tab" | "radio" | "item", false) => "選択",
-            ("edit", true) => "入力内容の置換",
-            _ => anyhow::bail!("Use fill only for a labelled edit, act for an enabled control."),
+        let verb = match (c.node.role, op) {
+            ("button" | "menu" | "link", Operation::Act | Operation::ActAndCheck) => "実行",
+            ("checkbox", Operation::Act | Operation::ActAndCheck) => "切り替え",
+            ("tab" | "radio" | "item", Operation::Act | Operation::ActAndCheck) => "選択",
+            ("edit", Operation::Fill(_)) => "入力内容の置換",
+            ("scroll", Operation::ScrollUp) => {
+                ensure!(
+                    c.scroll_percent.map(f64::from_bits) != Some(0.0),
+                    "Already at top."
+                );
+                "上に1ページスクロール"
+            }
+            ("scroll", Operation::ScrollDown) => {
+                ensure!(
+                    c.scroll_percent.map(f64::from_bits) != Some(100.0),
+                    "Already at bottom."
+                );
+                "下に1ページスクロール"
+            }
+            _ => anyhow::bail!(
+                "Wrong operation for this ref. Use fill for edits or scroll for scroll regions."
+            ),
         };
         Ok((verb, &c.node))
     }
@@ -139,12 +171,16 @@ impl Scene {
             } = &c.node;
             let flag = if !enabled {
                 " disabled"
-            } else if !c.actionable && *role != "text" {
+            } else if !c.actionable && !matches!(*role, "text" | "status") {
                 " read-only"
             } else {
                 ""
             };
-            let _ = write!(out, "\n#{n} {role}{status}{flag} ({x},{y}) {name}");
+            let _ = write!(out, "\n#{n} {role}{status}{flag}");
+            if let Some(bits) = c.scroll_percent {
+                let _ = write!(out, " {:.0}%", f64::from_bits(bits));
+            }
+            let _ = write!(out, " ({x},{y}) {name}");
             if let Some(h) = self.hint(n) {
                 let _ = write!(out, " [local: {h}]");
             }

@@ -215,14 +215,23 @@ impl Pending {
     }
 
     fn complete(self, result: Result<Option<Vec<u8>>>, cx: &mut AsyncApp) {
+        self.complete_with_text(result, None, cx)
+    }
+
+    fn complete_with_text(self, result: Result<Option<Vec<u8>>>, _text: Option<String>, cx: &mut AsyncApp) {
         let accepted = self.owner.update(cx, |root, window, cx| {
             if !self.is_current(root, cx) {
                 return false;
             }
             match result {
                 Ok(Some(bytes)) => {
-                    self.composer
-                        .update(cx, |composer, cx| composer.attach_png(bytes, cx));
+                    self.composer.update(cx, |composer, cx| {
+                        composer.attach_png(bytes, cx);
+                        #[cfg(windows)]
+                        if let Some(text) = _text {
+                            composer.attach_window_text(text, cx);
+                        }
+                    });
                     window.focus(&self.composer.focus_handle(cx), cx);
                     true
                 }

@@ -365,6 +365,14 @@ impl Hub {
         if v.get("method").is_none() && self.tools.answer(peer, &mut v) {
             return true;
         }
+        if v["method"] == "lite/draftActivity" {
+            if let Some(id) = v["params"]["threadId"].as_str()
+                && !self.active.contains_key(id)
+            {
+                self.idle.editing(id);
+            }
+            return true;
+        }
         let mut opening_tools = None;
         if v["method"] == "thread/resume" && v["params"].get("liteToolCatalog").is_some() {
             let new = v["params"]["threadId"]
@@ -529,6 +537,17 @@ mod tests {
         h.incoming(json!({"id":0,"result":{}}));
         rx.recv().unwrap();
         (h, rx)
+    }
+    #[test]
+    fn draft_never_reaches_cli_and_defers_unsubscribe() {
+        let (mut h, upstream) = server();
+        let _peer = client(&mut h, 1);
+        let tid = "aaaaaaaa-0000-0000-0000-000000000000";
+        let c = h.idle.begin(tid.to_string(), None).unwrap();
+        assert!(h.request(1, json!({"method":"lite/draftActivity","params":{"threadId":tid}})));
+        assert!(upstream.try_recv().is_err());
+        assert!(!h.idle.current(tid,c.ticket));
+        assert!(!h.idle.finish(&c,true));
     }
     #[test]
     fn resuming_with_compat_tools_uses_one_owner_and_no_history_rewrite() {

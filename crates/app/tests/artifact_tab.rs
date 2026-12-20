@@ -40,7 +40,8 @@ fn artifact_links_open_an_artifact_tab_that_sends_annotations() -> Result<()> {
     fx.wait_thread(SUBTRACT)?;
 
     let evidence = "CGX_ARTIFACT_TAB_EVIDENCE";
-    // An Office file has no renderer here: the tab says so and reads nothing.
+    #[cfg(windows)]
+    std::fs::write(assets.join("deck.pptx"), include_bytes!("../../../fixtures/media/deck.pptx"))?;
     fx.action(Box::new(OpenFile {
         path: "preview/deck.pptx".into(),
         line: None,
@@ -49,15 +50,20 @@ fn artifact_links_open_an_artifact_tab_that_sends_annotations() -> Result<()> {
         fx.read(|r, _| matches!(r.side_panel(), Some(SidePanel::Artifact(_)))),
         "a .pptx link did not open an artifact tab"
     );
+    #[cfg(windows)]
+    fx.wait("deck.pptx", |fx| {
+        fx.read(|r, cx| r.file_view().is_some_and(|f| f.read(cx).media_loaded()))
+    })?;
+    #[cfg(not(windows))]
     fx.advance(std::time::Duration::from_millis(50))?;
     ensure!(
         fx.read(|r, cx| r.file_view().map(|f| f.read(cx).contents.is_none())) == Some(true),
-        "the .pptx tab read the file"
+        "the .pptx tab used the plain text editor"
     );
     fx.capture_evidence(evidence, "artifact-pptx")?;
 
-    if !cfg!(target_os = "macos") {
-        println!("artifact_tab: PDF pages require macOS");
+    if !cfg!(any(windows, target_os = "macos")) {
+        println!("artifact_tab: no PDF renderer");
         return Ok(());
     }
     fx.action(Box::new(OpenFile {

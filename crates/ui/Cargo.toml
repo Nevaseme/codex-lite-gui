@@ -39,10 +39,16 @@ uuid = { version = "1", features = ["v4"] }
 vt100 = "0.18.1"
 
 [target.'cfg(windows)'.dependencies]
+crc32fast = "1"
+flate2 = "1"
 raw-window-handle = "0.6"
+roxmltree = "0.21"
 wry = { version = "0.57", default-features = false }
 webview2-com = "0.39"
-windows = { version = "0.62", default-features = false, features = ["Win32_Foundation"] }
+windows = { version = "0.62", default-features = false, features = [
+    "Data_Pdf", "Foundation", "Storage_Streams", "Win32_Foundation", "Win32_System_WinRT",
+    "Win32_UI_Shell_Common",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"

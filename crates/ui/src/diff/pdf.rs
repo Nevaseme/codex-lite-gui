@@ -81,14 +81,114 @@ fn quartz(bytes: &[u8], page: usize, width: u32) -> anyhow::Result<(image::RgbaI
     Ok((pixels, pages))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Render only the requested page on the preview worker. WinRT operates on the host's
+/// in-memory bytes, including historical versions from Git, without reopening the path.
+#[cfg(windows)]
+pub(super) fn render(
+    bytes: &[u8],
+    page: usize,
+    width: u32,
+    _scale: f32,
+) -> anyhow::Result<(image::RgbaImage, usize)> {
+    use anyhow::ensure;
+    use windows::{
+        Data::Pdf::{PdfDocument, PdfPageRenderOptions},
+        Storage::Streams::{
+            Buffer, DataReader, DataWriter, InMemoryRandomAccessStream, InputStreamOptions,
+        },
+        Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+        Win32::UI::Shell::{DEVICE_PRIMARY, GetScaleFactorForDevice},
+    };
+
+    ensure!(
+        (1..=32 * 1024 * 1024).contains(&bytes.len()),
+        "Invalid PDF size"
+    );
+    ensure!((1..=8192).contains(&width), "Invalid PDF preview width");
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: this synchronous worker balances its successful RoInitialize.
+            unsafe { RoUninitialize() }
+        }
+    }
+    // SAFETY: initialize only this background thread, before creating WinRT objects.
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+    let _apartment = Apartment;
+    let input = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::new()?;
+    writer.WriteBytes(bytes)?;
+    let written = input.WriteAsync(&writer.DetachBuffer()?)?.join()?;
+    ensure!(written as usize == bytes.len(), "Incomplete PDF");
+    input.Seek(0)?;
+    let document = PdfDocument::LoadFromStreamAsync(&input)?.join()?;
+    let pages = document.PageCount()? as usize;
+    ensure!((1..=pages).contains(&page), "PDF page is out of range");
+    let page = document.GetPage((page - 1) as u32)?;
+    let size = page.Size()?;
+    ensure!(size.Width > 0. && size.Height > 0., "Invalid PDF page size");
+    let height = (f64::from(width) * f64::from(size.Height) / f64::from(size.Width)).ceil();
+    ensure!(
+        (1.0..=8192.0).contains(&height) && width * height as u32 <= 16_777_216,
+        "PDF page is too large to render"
+    );
+    let options = PdfPageRenderOptions::new()?;
+    // GPUI supplied device pixels. WinRT applies the primary display scale again.
+    // SAFETY: the system query takes a constant selector and no pointers.
+    let percent = unsafe { GetScaleFactorForDevice(DEVICE_PRIMARY) }
+        .0
+        .max(100) as u32;
+    let logical = |pixels: u32| (pixels * 100).div_ceil(percent);
+    let height = height as u32;
+    options.SetDestinationWidth(logical(width))?;
+    options.SetDestinationHeight(logical(height))?;
+    let output = InMemoryRandomAccessStream::new()?;
+    page.RenderWithOptionsToStreamAsync(&output, &options)?
+        .join()?;
+    page.Close()?;
+
+    // The Windows PDF renderer returns PNG by default.
+    let len = u32::try_from(output.Size()?)?;
+    ensure!(
+        (1..=72 * 1024 * 1024).contains(&len),
+        "Invalid PDF raster size"
+    );
+    output.Seek(0)?;
+    let buffer = output
+        .ReadAsync(&Buffer::Create(len)?, len, InputStreamOptions::None)?
+        .join()?;
+    let mut png = vec![0; len as usize];
+    DataReader::FromBuffer(&buffer)?.ReadBytes(&mut png)?;
+    let reader =
+        || image::ImageReader::with_format(std::io::Cursor::new(&png), image::ImageFormat::Png);
+    let (w, h) = reader().into_dimensions()?;
+    ensure!(
+        u64::from(w) * u64::from(h) <= 17_000_000,
+        "PDF raster is too large"
+    );
+    let pixels = reader().decode()?.into_rgba8();
+    let pixels = if (w, h) == (width, height) {
+        pixels
+    } else {
+        image::imageops::resize(
+            &pixels,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        )
+    };
+    Ok((pixels, pages))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn render(
     _bytes: &[u8],
     _page: usize,
     _width: u32,
     _scale: f32,
 ) -> anyhow::Result<(image::RgbaImage, usize)> {
-    anyhow::bail!("PDF previews require macOS")
+    anyhow::bail!("PDF previews require Windows or macOS")
 }
 
 /// The page as react-pdf's canvas in the Codex renderer paints it with PDF.js 5.4.296, for
@@ -474,6 +574,32 @@ mod jpeg {
             channel(y1 + u * UB - (UB * 128 - YB)),
             255,
         ]
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::render;
+
+    const GUIDE: &[u8] = include_bytes!("../../../../fixtures/media/guide.pdf");
+
+    #[test]
+    fn windows_renders_selected_pdf_page_at_device_width() {
+        let (first, pages) = render(GUIDE, 1, 314, 2.).unwrap();
+        assert_eq!(pages, 3);
+        assert_eq!(first.width(), 314);
+        assert!(first.pixels().any(|pixel| pixel.0[0] < 190));
+        let (second, _) = render(GUIDE, 2, 314, 2.).unwrap();
+        assert!(first != second);
+    }
+
+    #[test]
+    fn invalid_pdf_pages_and_oversized_rasters_are_rejected() {
+        assert!(render(b"invalid", 1, 314, 1.).is_err());
+        assert!(render(GUIDE, 0, 314, 1.).is_err());
+        assert!(render(GUIDE, 4, 314, 1.).is_err());
+        assert!(render(GUIDE, 1, 0, 1.).is_err());
+        assert!(render(GUIDE, 1, 8192, 1.).is_err());
     }
 }
 

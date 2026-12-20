@@ -103,6 +103,11 @@ pub trait Host: Send + Sync {
     /// Derive `cwd` from the active workspace, never from model-provided input.
     fn fetch(&self, request: &Request) -> Result<Value>;
 
+    /// A local media view can pass the original bytes directly to its decoder.
+    fn local_preview(&self, _params: &Value) -> Option<Result<(Vec<u8>, Option<String>)>> {
+        None
+    }
+
     /// Binds context-file events to this host's view, replacing any prior binding.
     fn bind_context_files(&self) -> Option<async_channel::Receiver<PathBuf>> {
         None
@@ -1654,6 +1659,10 @@ impl LocalHost {
 }
 
 impl Host for LocalHost {
+    fn local_preview(&self, params: &Value) -> Option<Result<(Vec<u8>, Option<String>)>> {
+        Some(diff_files::preview_bytes(params))
+    }
+
     fn take_app_tool_events(&self) -> Option<AppToolEvents> {
         self.app_tools()
             .ok()?
@@ -2680,6 +2689,10 @@ impl CloudHost {
 }
 
 impl Host for CloudHost {
+    fn local_preview(&self, params: &Value) -> Option<Result<(Vec<u8>, Option<String>)>> {
+        self.local.local_preview(params)
+    }
+
     fn take_app_tool_events(&self) -> Option<AppToolEvents> {
         self.local.take_app_tool_events()
     }

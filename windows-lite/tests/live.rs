@@ -69,6 +69,26 @@ fn live() {
                 );
                 let models = call(&mut stream, 4, "model/list", json!({}));
                 println!("Models: {:?}", models["data"].as_array().map(Vec::len));
+                if std::env::var_os("CODEX_LITE_SOL_PREFLIGHT").is_some() {
+                    const MODEL: &str = "gpt-6.2-sol";
+                    assert!(models["data"].as_array().unwrap().iter().any(|m| {
+                        m["model"] == MODEL && m["supportedReasoningEfforts"]
+                            .as_array().is_some_and(|levels| levels.iter()
+                                .any(|item| item["reasoningEffort"] == "medium"))
+                    }), "Requested Sol/medium combination not offered");
+                    let start = call(
+                        &mut stream, 41, "thread/start",
+                        json!({"model":MODEL,"ephemeral":true,"sandbox":"read-only",
+                           "approvalPolicy":"never","cwd":workspace,
+                           "config":{"model_reasoning_effort":"medium"}}),
+                    );
+                    assert!(start["thread"]["id"].is_string(), "Preflight failed");
+                    assert_eq!(start["model"], MODEL);
+                    assert_eq!(start["reasoningEffort"], "medium");
+                    println!("Sol/medium acknowledged for ephemeral session. No turn sent.");
+                    let _ = call(&mut stream, 42, "thread/unsubscribe",
+                        json!({"threadId":start["thread"]["id"]}));
+                }
                 let installed = call(
                     &mut stream,
                     31,

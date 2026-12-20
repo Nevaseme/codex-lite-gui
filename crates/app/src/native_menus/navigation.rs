@@ -156,8 +156,16 @@ impl Root {
         } else {
             "read-file"
         };
-        let request = host::Request::post(endpoint, Some(json!({ "cwd": cwd, "path": path })));
+        let mut params = json!({ "cwd": cwd, "path": path });
+        if cfg!(windows) && media && FileView::artifact_type(&path).is_some() {
+            params["maxBytes"] = json!(32 * 1024 * 1024);
+        }
         let read = cx.background_spawn(async move {
+            if cfg!(windows) && media && let Some(result) = host.local_preview(&params) {
+                return result.map(|(bytes, mime)| FileRead::Media(std::sync::Arc::new(bytes), mime))
+                    .map_err(|error| format!("{error:#}"));
+            }
+            let request = host::Request::post(endpoint, Some(params));
             host.fetch(&request)
                 .and_then(|response| host::json_body(&response))
                 .and_then(|body| {
@@ -265,6 +273,9 @@ impl Root {
             return;
         }
         let file_view = file.read(cx);
+        if FileView::previews(&file_view.path) {
+            return;
+        }
         let revision = file_view.file_revision();
         let request = host::Request::post(
             "git-blame-file",

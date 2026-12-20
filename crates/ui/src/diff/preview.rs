@@ -2,6 +2,10 @@ use super::*;
 use gpui::{Bounds, Image, ImageFormat, RenderImage, SvgRenderer, canvas, point, size};
 use std::{cell::RefCell, rc::Rc};
 
+#[cfg(windows)]
+#[path = "office.rs"]
+mod office;
+
 #[derive(Clone, Debug)]
 pub enum PreviewSource {
     Git {
@@ -112,6 +116,14 @@ fn is_pdf(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
+fn is_office(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|ext| {
+        ["docx", "pptx", "xlsx"]
+            .iter()
+            .any(|name| ext.eq_ignore_ascii_case(name))
+    })
+}
+
 pub(super) fn enabled(path: &str, rich_preview: bool) -> bool {
     is_pdf(path)
         || image_format(path).is_some_and(|format| format != ImageFormat::Svg || rich_preview)
@@ -124,6 +136,7 @@ struct Side {
     loading: bool,
     error: bool,
     page: usize,
+    pages: usize,
     content: Option<PreviewContent>,
     raster: Raster,
 }
@@ -135,6 +148,7 @@ impl Side {
             source,
             error: false,
             page: 1,
+            pages: 0,
             content: None,
             raster: Rc::new(RefCell::new(None)),
         }
@@ -366,6 +380,9 @@ impl DiffPanel {
         side.loading = false;
         side.error = result.is_err();
         side.content = result.ok().flatten();
+        if let Some(content) = &side.content {
+            side.pages = content.pages;
+        }
         *side.raster.borrow_mut() = None;
         cx.notify();
     }
@@ -413,7 +430,7 @@ impl DiffPanel {
                     .unwrap_or_default()
                 },
             );
-            let pages = value.content.as_ref().map_or(0, |content| content.pages);
+            let pages = value.pages;
             div()
                 .group("diff-pdf-preview")
                 .flex_1()
@@ -518,10 +535,8 @@ impl DiffPanel {
         let side_value = &mut preview.sides[side];
         if page == 0
             || page == side_value.page
-            || side_value
-                .content
-                .as_ref()
-                .is_none_or(|content| page > content.pages)
+            || side_value.loading
+            || page > side_value.pages
         {
             return;
         }
@@ -631,20 +646,21 @@ fn side_body(
         .into_any_element()
 }
 
-/// The Files tab's image or PDF: the bytes read once, decoded per page and raster width as a
-/// Changes preview's after side is.
+/// The Files tab's binary preview. Office text stays separate from editable file contents.
 pub(super) struct FileMedia {
     bytes: Arc<Vec<u8>>,
     mime: Option<String>,
     preview: Preview,
     /// The `(page, raster width)` decoded or decoding; a raster image ignores the width.
     requested: Option<(usize, u32)>,
+    #[cfg(windows)]
+    office: Option<Result<SharedString, ()>>,
 }
 
 impl FileView {
-    /// Whether the Files tab shows `path` as an image or PDF preview instead of text.
+    /// Whether the Files tab should request bytes instead of a UTF-8 text file.
     pub fn previews(path: &str) -> bool {
-        enabled(path, true)
+        enabled(path, true) || (cfg!(windows) && is_office(path))
     }
 
     /// The bundle's `sD`: the artifact type a file link opens in an artifact tab, not a file
@@ -664,18 +680,9 @@ impl FileView {
         })
     }
 
-    /// Whether an artifact tab can show `path`: a PDF's pages or a text file's lines.
-    // shortcut: Office files show `This document type cannot be viewed here yet`, not the
-    // bundle's document, sheet and slide renderers; add one when the app ships it.
+    /// Windows also supports read-only text and data from Office Open XML files.
     pub fn artifact_viewable(path: &str) -> bool {
-        !std::path::Path::new(path)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                ["docx", "pptx", "xlsx"]
-                    .iter()
-                    .any(|office| extension.eq_ignore_ascii_case(office))
-            })
+        cfg!(windows) || !is_office(path)
     }
 
     /// The host's `read-file-binary` answer for a [`Self::previews`] path: `(bytes, mime)`.
@@ -706,6 +713,8 @@ impl FileView {
                         pager_focus: None,
                     },
                     requested: None,
+                    #[cfg(windows)]
+                    office: None,
                 });
             }
             Err(error) => self.contents = Some(Err(error)),
@@ -714,8 +723,12 @@ impl FileView {
         true
     }
 
-    /// Whether an image or PDF page is decoded and shown.
+    /// Whether a binary preview is decoded and shown.
     pub fn media_loaded(&self) -> bool {
+        #[cfg(windows)]
+        if let Some(office) = self.media.as_ref().and_then(|media| media.office.as_ref()) {
+            return office.is_ok();
+        }
         self.media
             .as_ref()
             .is_some_and(|media| media.preview.sides[1].content.is_some())
@@ -750,10 +763,31 @@ impl FileView {
         };
         let side = &mut media.preview.sides[1];
         let key = (side.page, raster);
-        if media.requested == Some(key) {
+        // Re-evaluate the last viewport when the in-flight raster finishes.
+        if media.requested == Some(key) || (media.requested.is_some() && side.loading) {
             return;
         }
         media.requested = Some(key);
+        #[cfg(windows)]
+        if is_office(&self.path) {
+            let path = self.path.clone();
+            let bytes = std::mem::take(&mut media.bytes);
+            let decode = cx.background_spawn(async move { office::preview(&path, &bytes) });
+            cx.spawn(async move |view, cx| {
+                let result = decode.await;
+                view.update(cx, |view, cx| {
+                    if view.revision == revision
+                        && let Some(media) = view.media.as_mut()
+                    {
+                        media.office = Some(result.map(SharedString::from).map_err(|_| ()));
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         side.loading = true;
         let Some(source) = side.source.clone() else {
             return;
@@ -788,8 +822,16 @@ impl FileView {
                 };
                 let side = &mut media.preview.sides[1];
                 side.loading = false;
+                if side.page != key.0 {
+                    media.requested = None;
+                    cx.notify();
+                    return;
+                }
                 side.error = result.is_err();
                 side.content = result.ok();
+                if let Some(content) = &side.content {
+                    side.pages = content.pages;
+                }
                 *side.raster.borrow_mut() = None;
                 cx.notify();
             })
@@ -814,7 +856,7 @@ impl FileView {
             return;
         };
         let side = &mut media.preview.sides[1];
-        let pages = side.content.as_ref().map_or(0, |content| content.pages);
+        let pages = side.pages;
         if (1..=pages).contains(&page) && page != side.page {
             side.page = page;
             cx.notify();
@@ -830,10 +872,41 @@ impl FileView {
     ) -> Option<gpui::AnyElement> {
         let media = self.media.as_ref()?;
         let t = cx.theme();
+        #[cfg(windows)]
+        if is_office(&self.path) {
+            let sheet = Self::artifact_type(&self.path) == Some("spreadsheet");
+            let caption = if sheet {
+                "セルの保存値を表示しています。数式は再計算されません。"
+            } else {
+                "テキストプレビュー（読み取り専用）"
+            };
+            let body = match &media.office {
+                None => text("プレビューを読み込んでいます…", 13., 20., 430., t.text_secondary),
+                Some(Err(())) => text("プレビューできるテキストがないか、ファイルが大きすぎるか、形式に問題があります。", 13., 20., 430., t.text_secondary).whitespace_normal(),
+                Some(Ok(contents)) => text(contents.clone(), 14., 23., 430., t.text)
+                    .when(sheet, |d| d.font_family(MONO))
+                    .when(!sheet, |d| d.whitespace_normal()),
+            };
+            return Some(
+                div()
+                    .id("file-office-preview")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .p(px(16.))
+                    .child(
+                        text(caption, 12., 18., 430., t.text_secondary)
+                            .whitespace_normal()
+                            .mb(px(12.)),
+                    )
+                    .child(body)
+                    .into_any_element(),
+            );
+        }
         let preview = &media.preview;
         let value = &preview.sides[1];
         let available = preview.content_width(self.media_width(window, cx));
-        let pages = value.content.as_ref().map_or(0, |content| content.pages);
+        let pages = value.pages;
         let button = |step: isize, label: &'static str, name: &'static str| {
             let enabled = if step < 0 {
                 value.page > 1
@@ -1017,7 +1090,7 @@ mod tests {
     use super::{FileView, Preview, Side, enabled, px};
 
     #[test]
-    fn artifact_links_follow_the_bundle_types_and_office_files_have_no_viewer() {
+    fn artifact_links_follow_the_bundle_types_and_available_viewers() {
         for (path, kind) in [
             ("data.CSV", Some("spreadsheet")),
             ("data.tsv", Some("spreadsheet")),
@@ -1033,9 +1106,11 @@ mod tests {
         ] {
             assert_eq!(FileView::artifact_type(path), kind, "{path}");
         }
-        assert!(!FileView::artifact_viewable("memo.DOCX"));
-        assert!(!FileView::artifact_viewable("deck.pptx"));
-        assert!(!FileView::artifact_viewable("book.xlsx"));
+        for path in ["memo.DOCX", "deck.pptx", "book.xlsx"] {
+            assert_eq!(FileView::artifact_viewable(path), cfg!(windows), "{path}");
+            assert_eq!(FileView::previews(path), cfg!(windows), "{path}");
+            assert!(!enabled(path, true), "Office files are not diff images");
+        }
         assert!(FileView::artifact_viewable("data.csv"));
         assert!(FileView::artifact_viewable("paper.pdf"));
         assert!(FileView::artifact_viewable("src/main.rs"));

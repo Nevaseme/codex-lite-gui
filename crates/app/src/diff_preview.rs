@@ -14,7 +14,7 @@ fn read(
     if let Some(bytes) = &request.data {
         return PreviewContent::decode(bytes.clone(), None, request, svg).map(Some);
     }
-    let (endpoint, params) = match &request.source {
+    let (endpoint, mut params) = match &request.source {
         PreviewSource::Git {
             cwd,
             path,
@@ -27,6 +27,15 @@ fn read(
             ("read-file-binary", json!({"cwd":cwd,"path":path}))
         }
     };
+    if cfg!(windows) {
+        if request.pdf || params["path"].as_str().is_some_and(|p| p.to_ascii_lowercase().ends_with(".pdf")) {
+            params["maxBytes"] = json!(32 * 1024 * 1024);
+        }
+        if endpoint == "read-file-binary" && let Some(result) = host.local_preview(&params) {
+            let (bytes, mime) = result?;
+            return PreviewContent::decode(Arc::new(bytes), mime.as_deref(), request, svg).map(Some);
+        }
+    }
     let response = json_body(&host.fetch(&Request::post(endpoint, Some(params)))?)?;
     let Some(base64) = response["contentsBase64"].as_str() else {
         return Ok(None);

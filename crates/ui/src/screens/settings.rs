@@ -1122,7 +1122,7 @@ impl Render for SettingsNav {
             || matches!(&cx.try_global::<account::State>().map(|s| &s.profile),
                 Some(computer_use::Load::Ready(p)) if p.agreements());
         let visible = |label: &str| match label {
-            "Appshots" | "Computer history" if cfg!(windows) => false,
+            "Computer history" if cfg!(windows) => false,
             "Import" => import_visible,
             "Cloud computer" => false,
             // 26.1120 lists it only while its own page is open (no row in its capture).
@@ -1705,6 +1705,17 @@ impl SettingsPane {
                             "host.lite-close",
                             "backend",
                             &[("tray", "トレイ常駐"), ("backend", "バックエンドのみ"), ("quit", "完全終了")],
+                            t, window, cx,
+                        ),
+                    ),
+                    #[cfg(windows)]
+                    row(
+                        "自動保存中の Office 資料を編集するとき",
+                        Some("Lite の直接編集に適用。初回の許可は同じ作業中の同じ資料に限定します。"),
+                        self.segmented(
+                            "host.lite-office-confirm",
+                            "always",
+                            &[("always", "毎回確認"), ("first", "初回のみ"), ("explicit", "指定した編集を許可")],
                             t, window, cx,
                         ),
                     ),

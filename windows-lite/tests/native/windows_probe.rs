@@ -1,6 +1,6 @@
 #[path = "../../../crates/app/src/windows_observation.rs"]
 mod observation;
-use observation::{Request, Scene, inspect, run};
+use observation::{Operation, Request, Scene, act, inspect, run};
 fn index(s: &Scene, label: &str) -> usize {
     let view = s.report(None);
     let row = view
@@ -42,6 +42,12 @@ fn main() {
     let mut initial = inspect(&row).unwrap();
     let summary = initial.report(None);
     println!("FULL {}", summary.replace('\n', "|"));
+    assert!(summary.contains("scroll 0%") && summary.contains(" status "));
+    assert!(
+        initial
+            .action(index(&initial, "FixtureStatus"), &Operation::Act)
+            .is_err()
+    );
     assert!(
         summary.contains("LiteCounter")
             && !summary.contains("FixtureSecret")
@@ -68,22 +74,22 @@ fn main() {
     assert_eq!(initial.window(), &row);
     println!("PASS local caption validation and reuse without model inference");
     let n = index(&initial, "UseLite");
-    assert!(initial.action(n, true).is_err());
-    assert!(initial.action(0, false).is_err());
-    run(&row, Request::Act(&initial, n, None)).unwrap();
+    assert!(initial.action(n, &Operation::Fill("bad".into())).is_err());
+    assert!(initial.action(0, &Operation::Act).is_err());
+    let (delta, checked) = act(&inspect_baseline, n, &Operation::ActAndCheck, None).unwrap();
+    let checked = checked.unwrap();
+    assert_ne!(checked.token(), inspect_baseline.token());
     let pause = || std::thread::sleep(std::time::Duration::from_millis(200));
-    pause();
-    let checked = inspect(&row).unwrap();
-    let delta = checked.report(Some(&inspect_baseline));
     println!("DELTA {}", delta.replace('\n', "|"));
     assert!(delta.contains("checkbox checked") && !delta.contains("Duplicate"));
-    assert!(run(&row, Request::Act(&initial, n, None)).is_err());
+    assert!(act(&initial, n, &Operation::ActAndCheck, None).is_err());
     println!("PASS stale state, wrong action, missing and ambiguous controls rejected");
-    run(
-        &row,
-        Request::Act(&checked, index(&checked, "Choice"), None),
-    )
-    .unwrap();
+    assert!(
+        act(&checked, index(&checked, "Choice"), &Operation::Act, None)
+            .unwrap()
+            .1
+            .is_none()
+    );
     pause();
     let selected = inspect(&row).unwrap();
 
@@ -102,12 +108,38 @@ fn main() {
             .unwrap()
             .parse()
             .unwrap();
-        run(&row, Request::Act(&selected, edit, Some("LiteFill"))).unwrap();
+        assert!(act(&selected, edit, &Operation::ActAndCheck, None).is_err());
+        assert!(
+            act(&selected, edit, &Operation::Fill("LiteFill".into()), None)
+                .unwrap()
+                .1
+                .is_none()
+        );
         pause();
         let filled = inspect(&row).unwrap().report(None);
         assert!(filled.contains("InputOK") && !filled.contains("LiteFill"));
         println!("PASS replaced labelled field, did not echo value");
     }
+    let start = inspect(&row).unwrap();
+    let list = index(&start, "FixtureList");
+    assert!(act(&start, n, &Operation::ScrollDown, None).is_err());
+    assert!(act(&start, list, &Operation::Act, None).is_err());
+    assert!(act(&start, list, &Operation::ScrollUp, None).is_err());
+    let (moved, down) = act(&start, list, &Operation::ScrollDown, None).unwrap();
+    let down = down.unwrap();
+    println!("SCROLL {}", moved.replace('\n', "|"));
+    assert!(moved.contains("FixtureList") && !moved.contains("Duplicate"));
+    assert!(!down.report(None).contains("scroll 0%"));
+    assert!(act(&start, list, &Operation::ScrollDown, None).is_err());
+    let (_, up) = act(
+        &down,
+        index(&down, "FixtureList"),
+        &Operation::ScrollUp,
+        None,
+    )
+    .unwrap();
+    assert!(up.unwrap().report(Some(&start)).ends_with("unchanged"));
+    println!("PASS scoped page down/up, wrong refs, top edge, stale scroll rejection");
     let mut cache = observation::Cache::default();
     let token = selected.token();
     cache.save("one".into(), selected);
@@ -130,15 +162,27 @@ fn main() {
         let index = index(&scene, "UseLite");
         std::thread::sleep(std::time::Duration::from_secs(31));
         assert!(scene.recall(index).is_err());
-        assert!(run(&row, Request::Act(&scene, index, None)).is_err());
+        assert!(act(&scene, index, &Operation::ActAndCheck, None).is_err());
         println!("PASS expired state rejected after 31s");
     }
-    run(&row, Request::Button("LiteCounter")).unwrap();
+    let before = inspect(&row).unwrap();
+    let (sent, next) = act(
+        &before,
+        index(&before, "LiteCounter"),
+        &Operation::ActAndCheck,
+        None,
+    )
+    .unwrap();
+    assert!(sent.starts_with("Sent once.") && next.is_none());
     pause();
     assert!(inspect(&row).is_err());
+    let renamed = observation::Target::find(id).unwrap();
+    assert_eq!(renamed.title, format!("{target}_1"));
+    run(&renamed, Request::Button("LiteCounter")).unwrap();
+    pause();
     assert_eq!(
         observation::Target::find(id).unwrap().title,
-        format!("{target}_1")
+        format!("{target}_2")
     );
-    println!("PASS stale window rejected, clicked once");
+    println!("PASS changed title rejected for follow-up, no repeat, named button clicked once");
 }

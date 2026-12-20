@@ -176,23 +176,36 @@ fn with_saved_opacity<R>(
     }
 }
 
-/// Decoded images by asset path; `None` = no image for that path.
-/// ponytail: misses are cached per device position too, so scrolling icons add entries; bound
-/// it (or list the position variants once) if that ever shows up in memory.
-static IMAGES: LazyLock<Mutex<HashMap<String, Option<Arc<RenderImage>>>>> =
-    LazyLock::new(Default::default);
+/// Position-specific misses can be unique on every scroll frame. Keep common
+/// images hot while discarding the negative cache in bounded generations.
+#[derive(Default)]
+struct IconCache {
+    decoded: HashMap<String, Arc<RenderImage>>,
+    missing: std::collections::HashSet<String>,
+}
+static IMAGES: LazyLock<Mutex<IconCache>> = LazyLock::new(Default::default);
 
 pub(crate) fn load(path: String, cx: &App) -> Option<Arc<RenderImage>> {
     let mut images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
-    images
-        .entry(path)
-        .or_insert_with_key(|path| {
-            let bytes = cx.asset_source().load(path).ok()??;
-            Image::from_bytes(ImageFormat::Png, bytes.into_owned())
-                .to_image_data(cx.svg_renderer())
-                .ok()
-        })
-        .clone()
+    if let Some(icon) = images.decoded.get(&path) {
+        return Some(icon.clone());
+    }
+    if images.missing.contains(&path) {
+        return None;
+    }
+    let image = cx.asset_source().load(&path).ok().flatten().and_then(|bytes| {
+        Image::from_bytes(ImageFormat::Png, bytes.into_owned())
+            .to_image_data(cx.svg_renderer()).ok()
+    });
+    if let Some(icon) = &image {
+        images.decoded.insert(path, icon.clone());
+    } else {
+        if images.missing.len() >= 1024 {
+            images.missing.clear();
+        }
+        images.missing.insert(path);
+    }
+    image
 }
 
 /// `color` as the 8-bit `rrggbbaa` key of the fitted images.

@@ -22,6 +22,33 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 pub fn hidden() -> bool { HIDDEN.load(Ordering::Relaxed) }
 
+/// Return unused startup allocations once. No periodic GC or working-set trim.
+pub(crate) fn release_startup_cache() {
+    use windows_sys::Win32::System::{
+        Memory::{GetProcessHeap, HeapOptimizeResources, HeapSetInformation},
+        SystemServices::{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION},
+    };
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("CODEX_LITE_KEEP_HEAP_CACHE").is_some() {
+            return;
+        }
+        let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+            Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+            Flags: 0,
+        };
+        // SAFETY: only this process's default heap. The OS owns the handle,
+        // and the versioned input is valid for the duration of the call.
+        unsafe {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                HeapSetInformation(heap, HeapOptimizeResources,
+                    std::ptr::from_ref(&info).cast(), std::mem::size_of_val(&info));
+            }
+        }
+    });
+}
+
 struct Writer(UnixStream);
 impl Write for Writer {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {

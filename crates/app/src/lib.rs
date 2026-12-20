@@ -15,6 +15,8 @@ mod browser;
 #[cfg(windows)]
 mod windows_tools;
 #[cfg(windows)]
+mod office_live;
+#[cfg(windows)]
 pub use windows_tools::{LocalAnnotator, Node as ScreenNode, install_local_annotator};
 mod browser_site_annotation;
 mod browsing_history;
@@ -702,6 +704,10 @@ pub struct Root {
     qa_work_started: bool,
     /// Threads started or resumed by this app-server; others need `thread/resume` first.
     loaded: HashSet<String>,
+    #[cfg(windows)]
+    draft_warming: HashMap<String, Receiver<()>>,
+    #[cfg(windows)]
+    draft_pulse: Option<(String, std::time::Instant)>,
     /// The original backend's automation tags, omitted by the compact Thread DTO.
     automation_threads: HashSet<String>,
     legacy_tool_threads: HashSet<String>,
@@ -892,6 +898,12 @@ impl Root {
             },
         )
         .detach();
+        #[cfg(windows)]
+        cx.subscribe_in(&thread_composer, window,
+            |this, composer, _: &ui::composer::DraftActivity, window, cx| {
+                let id = composer.read(cx).thread_id().to_owned();
+                this.warm_draft(&id, window, cx);
+            }).detach();
         for composer in [&home_composer, &thread_composer] {
             cx.subscribe_in(composer, window, |this, composer, command: &ui::composer::SlashCommand, window, cx| {
                 match command {
@@ -1016,7 +1028,7 @@ impl Root {
             |this, sidebar, _: &ui::screens::sidebar::ChatOrderChanged, window, cx| {
                 this.state.chat_options = sidebar.read(cx).chat_options.clone();
                 let threads = std::mem::take(&mut this.threads);
-                this.set_threads(&threads, cx);
+                this.set_threads(threads, cx);
                 this.save(window, cx);
             },
         )
@@ -1294,6 +1306,10 @@ impl Root {
             crashed: false,
             qa_work_started: false,
             loaded: HashSet::new(),
+            #[cfg(windows)]
+            draft_warming: HashMap::new(),
+            #[cfg(windows)]
+            draft_pulse: None,
             automation_threads: HashSet::new(),
             legacy_tool_threads: HashSet::new(),
             #[cfg(windows)]
@@ -1434,12 +1450,16 @@ impl Root {
                 .initialize("codex-gpui", env!("CARGO_PKG_VERSION"))
                 .await?;
             let acp = bridge.is_acp();
-            let account = if acp {
-                None
+            let (account, threads) = if acp {
+                (None, bridge.thread_list().await)
             } else {
-                Some(bridge.account_read().await)
+                // Independent requests, multiplexed over the same initialized bridge.
+                let (account, threads) = futures_lite::future::zip(
+                    bridge.account_read(),
+                    bridge.thread_list(),
+                ).await;
+                (Some(account), threads)
             };
-            let threads = bridge.thread_list().await;
             let (mut catalog, config, skills) = if acp {
                 // The picker's one row says the agent picks: an empty id sends no model, and
                 // an empty effort shows no effort label.
@@ -1464,16 +1484,14 @@ impl Root {
                 };
                 (ModelCatalog { data }, config, Value::Null)
             } else {
-                let catalog: ModelCatalog = bridge.request("model/list", json!({})).await?;
-                let config: ConfigReadResponse = bridge
-                    .request("config/read", json!({ "includeLayers": false, "cwd": cwd }))
-                    .await?;
-                // Only the settings page reads it (home directory), so a failure is not fatal.
-                let skills = bridge
-                    .request("skills/list", json!({ "cwds": [cwd] }))
-                    .await
-                    .unwrap_or(Value::Null);
-                (catalog, config, skills)
+                let ((catalog, config), skills) = futures_lite::future::zip(
+                    futures_lite::future::zip(
+                        bridge.request::<_, ModelCatalog>("model/list", json!({})),
+                        bridge.request::<_, ConfigReadResponse>("config/read", json!({ "includeLayers": false, "cwd": cwd })),
+                    ),
+                    bridge.request("skills/list", json!({ "cwds": [cwd] })),
+                ).await;
+                (catalog?, config?, skills.unwrap_or(Value::Null))
             };
             let profiles = if acp {
                 Value::Null
@@ -1518,7 +1536,7 @@ impl Root {
                 }
                 match threads {
                     Ok(threads) => {
-                        this.set_threads(&threads.data, cx);
+                        this.set_threads(threads.data, cx);
                         this.set_next_cursor(threads.next_cursor, cx);
                         this.threads_loaded = true;
                     }
@@ -1611,6 +1629,21 @@ impl Root {
                 this.select_route(cx);
                 this.sync(window, cx);
                 this.maybe_onboard(window, cx);
+                #[cfg(windows)]
+                if this.ready && !bridge.is_acp() {
+                    cx.spawn(async move |root, cx| {
+                        cx.background_executor().timer(Duration::from_secs(6)).await;
+                        if root.update(cx, |r, cx| {
+                            r.draft_pulse.is_none() && r.browser_tool_pending.is_none()
+                                && r.thread.as_ref().is_none_or(|t| !t.read(cx).turns().iter()
+                                    .any(|turn| turn.status == TurnStatus::InProgress))
+                        }).unwrap_or(false) {
+                            cx.background_executor().spawn(async {
+                                crate::windows_lite::release_startup_cache();
+                            }).await;
+                        }
+                    }).detach();
+                }
                 if bridge.is_acp() {
                     let note = format!(
                         "{} over ACP: only chats, streaming, Stop and approvals work",
@@ -3743,8 +3776,9 @@ impl Root {
         .detach();
     }
 
-    fn set_threads(&mut self, threads: &[Thread], cx: &mut Context<Self>) {
-        self.threads = threads.to_vec();
+    fn set_threads(&mut self, threads: Vec<Thread>, cx: &mut Context<Self>) {
+        self.threads = threads;
+        let threads = self.threads.as_slice();
         if let Some(menu) = &self.command_menu {
             let unread = self.sidebar.read(cx).unread.clone();
             menu.update(cx, |menu, cx| menu.update_catalog(threads, &unread, cx));
@@ -3801,7 +3835,7 @@ impl Root {
                         let ids: HashSet<&str> = threads.iter().map(|t| t.id.as_str()).collect();
                         page.data.retain(|t| !ids.contains(t.id.as_str()));
                         threads.extend(page.data);
-                        this.set_threads(&threads, cx);
+                        this.set_threads(threads, cx);
                         this.set_next_cursor(page.next_cursor, cx);
                     }
                     Err(_) => this.sidebar.update(cx, |s, cx| s.page_failed(cx)),
@@ -5102,6 +5136,11 @@ impl Root {
                         this.tabs.clear();
                         this.side = None;
                         this.loaded.clear();
+                        #[cfg(windows)]
+                        {
+                            this.draft_warming.clear();
+                            this.draft_pulse = None;
+                        }
                         this.automation_threads.clear();
                         this.legacy_tool_threads.clear();
                         #[cfg(windows)]
@@ -5113,7 +5152,7 @@ impl Root {
                             s.clear_sections(cx);
                         });
                         this.show_approval(cx);
-                        this.set_threads(&[], cx);
+                        this.set_threads(Vec::new(), cx);
                         this.set_next_cursor(None, cx);
                         this.threads_loaded = false;
                         this.automation_load = None;
@@ -5971,6 +6010,69 @@ impl Root {
             return;
         }
         self.send_inner(side, s, retry, None, window, cx);
+    }
+
+    /// Resume only on actual text input, never on focus or restoring a saved draft.
+    /// The barrier is closed on all exits so immediate Send can share this work.
+    #[cfg(windows)]
+    fn warm_draft(&mut self, id: &str, window: &Window, cx: &mut Context<Self>) {
+        if id.is_empty() || id.starts_with("chatgpt:") || self.shortcut_state.ephemeral.contains(id)
+            || self.host_id != "local" || self.bridge.is_acp()
+            || !self.ready || self.crashed || self.automation_threads.contains(id)
+            || !matches!(&self.state.route, Route::Thread(current) if current == id)
+            || self.thread.as_ref().is_none_or(|t| {
+                let t = t.read(cx);
+                t.id() != id || t.turns().is_empty()
+                    || t.turns().iter().any(|v| v.status == TurnStatus::InProgress)
+            })
+            || self.draft_warming.get(id).is_some_and(|r| !r.is_closed())
+            || self.draft_pulse.as_ref().is_some_and(|(last, time)| last == id
+                && time.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return;
+        }
+        if std::env::var_os("CODEX_LITE_NO_PREWARM").is_some() {
+            return;
+        }
+        let id = id.to_owned();
+        self.draft_pulse = Some((id.clone(), std::time::Instant::now()));
+        let bridge = self.bridge.clone();
+        if self.loaded.contains(&id) {
+            let _ = bridge.notify("lite/draftActivity", json!({"threadId": id}));
+            return;
+        }
+        let (done, wait) = async_channel::bounded::<()>(1);
+        self.draft_warming.insert(id.clone(), wait);
+        cx.spawn_in(window, async move |this, cx| {
+            let result: Result<()> = async {
+                let mut params = resume_params(&this, &id, cx).await?;
+                params["excludeTurns"] = json!(true);
+                if !this.update(cx, |root, _| Arc::ptr_eq(&root.bridge, &bridge)
+                    && matches!(&root.state.route, Route::Thread(current) if current == &id)
+                    && !root.loaded.contains(&id))? {
+                    return Ok(());
+                }
+                let reply = bridge.request::<_, Value>("thread/resume", params).await?;
+                anyhow::ensure!(reply["thread"]["id"] == id, "Unexpected thread on prewarm");
+                bridge.notify("lite/draftActivity", json!({"threadId": id}))?;
+                this.update(cx, |root, _| {
+                    if Arc::ptr_eq(&root.bridge, &bridge) {
+                        root.loaded.insert(id.clone());
+                    }
+                })?;
+                Ok(())
+            }.await;
+            let _ = this.update(cx, |root, _| {
+                if Arc::ptr_eq(&root.bridge, &bridge) {
+                    root.draft_warming.remove(&id);
+                    if result.is_err() {
+                        // Do not repeatedly contend with another owner on each keystroke.
+                        root.draft_pulse = Some((id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(14)));
+                    }
+                }
+            });
+            drop(done);
+        }).detach();
     }
 
     /// [`Self::send`] once the IDE's context (`ide`) is known.
@@ -8818,6 +8920,10 @@ impl Root {
             },
             Event::Request { id, method, params } => {
                 #[cfg(windows)]
+                if method == "item/tool/call" && self.office_tool_call(&id,&params,cx) {
+                    return;
+                }
+                #[cfg(windows)]
                 if method == "item/tool/call" && self.windows_tool_call(&id,&params,cx) {
                     return;
                 }
@@ -9092,14 +9198,10 @@ impl Root {
                     this.threads_loaded = true;
                 }
                 let fresh: HashSet<&str> = list.data.iter().map(|t| t.id.as_str()).collect();
-                let rest: Vec<Thread> = this
-                    .threads
-                    .iter()
-                    .filter(|t| !fresh.contains(t.id.as_str()))
-                    .cloned()
-                    .collect();
+                let mut rest = std::mem::take(&mut this.threads);
+                rest.retain(|t| !fresh.contains(t.id.as_str()));
                 list.data.extend(rest);
-                this.set_threads(&list.data, cx)
+                this.set_threads(list.data, cx)
             })
         });
         log_err(task, cx);
@@ -9158,14 +9260,58 @@ async fn resume_if(
     id: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    if resume {
+    #[cfg(not(windows))]
+    if !resume {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let done = loop {
+        // Recheck after settings/other sends have finished. Idle release may
+        // have invalidated the snapshot taken when the user clicked Send.
+        let _ = resume;
+        let (done, barrier) = this.update(cx, |root, _| -> Result<_> {
+            anyhow::ensure!(std::ptr::eq(root.bridge.as_ref(), bridge), "Session changed during resume");
+            if root.loaded.contains(id) {
+                return Ok((None, None));
+            }
+            if let Some(wait) = root.draft_warming.get(id).filter(|r| !r.is_closed()) {
+                return Ok((None, Some(wait.clone())));
+            }
+            let (done, wait) = async_channel::bounded::<()>(1);
+            root.draft_warming.insert(id.to_owned(), wait);
+            Ok((Some(done), None))
+        })??;
+        if let Some(wait) = barrier {
+            let _ = wait.recv().await;
+            continue;
+        }
+        let Some(done) = done else {return Ok(())};
+        break done;
+    };
+    let result = async {
         let mut params = resume_params(this, id, cx).await?;
         params["excludeTurns"] = json!(true);
+        #[cfg(windows)]
+        anyhow::ensure!(this.update(cx, |r, _| std::ptr::eq(r.bridge.as_ref(), bridge))?, "Session changed");
         let started = bridge.request::<_, Value>("thread/resume", params).await?;
         anyhow::ensure!(started["thread"]["id"] == id, "Unexpected thread on resume");
-        this.update(cx, |this, _| this.loaded.insert(id.to_owned()))?;
+        this.update(cx, |root, _| -> Result<()> {
+            anyhow::ensure!(std::ptr::eq(root.bridge.as_ref(), bridge), "Session changed");
+            root.loaded.insert(id.to_owned());
+            Ok(())
+        })??;
+        Ok(())
+    }.await;
+    #[cfg(windows)]
+    {
+        let _ = this.update(cx, |root, _| {
+            if std::ptr::eq(root.bridge.as_ref(), bridge) {
+                root.draft_warming.remove(id);
+            }
+        });
+        drop(done);
     }
-    Ok(())
+    result
 }
 
 /// `thread/resume` params: app tools for automation-owned threads plus Computer Use overrides.
@@ -10072,6 +10218,29 @@ fn generation_instructions(context: &str) -> String {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(windows)]
+        {
+            // Diagnostics are opt-in and never log thread IDs or conversation text.
+            static TEST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+            static FRAME: std::sync::Once = std::sync::Once::new();
+            if let Some(id) = TEST.get_or_init(|| std::env::var("CODEX_LITE_QA_THREAD").ok())
+                && !FRAME.is_completed() && self.ready && !self.crashed && self.page.is_none()
+                && !self.has_dialog() && matches!(&self.state.route, Route::Thread(current) if current==id)
+                && let Some(thread) = self.thread.as_ref().map(|v| v.read(cx))
+                && thread.id() == id.as_str() && thread.turns().len() == 2
+                && thread.turns().iter().all(|t| t.status == TurnStatus::Completed && !t.items.is_empty())
+            {
+                FRAME.call_once(|| {
+                    window.on_next_frame(|_, _| {
+                        if let Some(profile) = std::env::var_os("APPDATA") {
+                            let marker = std::path::PathBuf::from(profile).join("codex-gpui").join("qa-history-frame-2");
+                            let _ = std::fs::File::create_new(marker);
+                        }
+                    });
+                    cx.notify();
+                });
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             // A widget is a native view over every gpui element, so a modal hides it.

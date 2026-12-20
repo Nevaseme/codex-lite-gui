@@ -713,6 +713,12 @@ pub struct Submission {
 /// Enter in a single-line settings form field.
 pub struct SettingsFieldSubmit;
 
+/// User editing a thread, with no content or selection data.
+#[cfg(windows)]
+pub struct DraftActivity;
+#[cfg(windows)]
+impl gpui::EventEmitter<DraftActivity> for Composer {}
+
 impl gpui::EventEmitter<SettingsFieldSubmit> for Composer {}
 
 #[derive(Debug, PartialEq)]

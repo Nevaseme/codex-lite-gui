@@ -9,7 +9,8 @@ if ($Fixture) {
     $form.Text=$name;$form.Width=520;$form.Height=350
     $counter=New-Object System.Windows.Forms.Button
     $counter.Text='LiteCounter'; $counter.width=150; $counter.Left=15;$counter.Top=16
-    $counter.Add_Click({$form.Text=$name+'_1'})
+    $script:clickCount=0
+    $counter.Add_Click({$script:clickCount++;$form.Text=$name+'_'+$script:clickCount})
     $form.Controls.Add($counter)
     foreach($pos in 65,115){
      $d=New-Object System.Windows.Forms.Button;$d.Text='Duplicate';$d.Left=20;$d.Top=$pos;$form.Controls.Add($d)
@@ -24,6 +25,12 @@ if ($Fixture) {
     $inputBox.Text='NeverReadThis';$inputBox.Left=210;$inputBox.Top=145;$form.Controls.Add($inputBox)
     $inputBox.Add_TextChanged({if($inputBox.Text -eq 'LiteFill'){$label.Text='InputOK'}})
     $s=New-Object System.Windows.Forms.TextBox;$s.Text='FixtureSecret';$s.Top=160;$s.PasswordChar='*';$form.Controls.Add($s)
+    $list=New-Object System.Windows.Forms.ListBox
+    $list.AccessibleName='FixtureList';$list.Left=345;$list.Top=15;$list.Height=100
+    foreach ($i in 1..30) { [void]$list.Items.Add("Row$i") }
+    $form.Controls.Add($list)
+    $status=New-Object System.Windows.Forms.StatusStrip
+    $status.AccessibleName='FixtureStatus';$form.Controls.Add($status)
     Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class TesterVisible{[DllImport("user32.dll")]public static extern bool ShowWindowAsync(IntPtr h,int m);}'
     $form.Add_Shown({[void][TesterVisible]::ShowWindowAsync($form.Handle,4)})
     $timer=New-Object System.Windows.Forms.Timer
