@@ -118,6 +118,16 @@ fn setup(url: String, win: &mut gpui::Window, cx: &mut gpui::Context<BrowserTab>
         assert!(run(&op("'type','#secret','bad'"), cx).await.is_err());
         assert!(run(&op("'click','button'"), cx).await.is_err());
         assert!(run(&op("'click','a'"), cx).await.is_err());
+        assert!(run(&op(r#"'fill_submit','#secret','["no","@1.2"]'"#),cx).await.is_err());
+        assert!(run(&op(r#"'fill_submit','@1.1','["no","a"]'"#),cx).await.is_err());
+        assert_eq!(run("document.querySelector('input').value",cx).await.unwrap(),"");
+        let sent=run(&op(r#"'fill_submit','@1.1','["sent-once","@1.2"]'"#),cx).await.unwrap();
+        assert!(sent.contains("sent-once"));
+        run("document.querySelector('input').addEventListener('input',()=>document.querySelector('button').textContent='New action',{once:true}); 'ready'", cx).await.unwrap();
+        assert!(run(&op(r#"'fill_submit','@1.1','["must-not-submit","@1.2"]'"#),cx).await.is_err());
+        assert_eq!(run("document.title",cx).await.unwrap(), "sent-once");
+        run("document.querySelector('button').textContent='Go';'reset'",cx).await.unwrap();
+        println!("PASS single submit, secret, download and changed button rejection");
         run(&op("'type','@1.1','Lite'"), cx).await.unwrap();
         run(&op("'click','@1.2'"), cx).await.unwrap();
         run(&op("'select','@1.3','Green'"),cx).await.unwrap();

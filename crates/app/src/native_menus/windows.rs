@@ -59,6 +59,11 @@ pub(super) fn attach(root: Div, thread: bool) -> Div {
                 ("切り取り", "Cut", Box::new(Cut)),
                 ("コピー", "Copy", Box::new(Copy)),
                 ("貼り付け", "Paste", Box::new(Paste)),
+                (
+                    "ウィンドウを添付…（Appshot）\tCtrl+Alt+Shift+D",
+                    "Attach window (Appshot)…\tCtrl+Alt+Shift+D",
+                    Box::new(crate::screenshot::windows_background::AttachAppshot),
+                ),
                 ("すべて選択", "Select all", Box::new(SelectAll)),
             ],
         );

@@ -140,7 +140,7 @@ pub enum ThreadItem {
         cwd: String,
         /// `inProgress` | `completed` | `failed` | `declined`
         status: String,
-        aggregated_output: Option<String>,
+        aggregated_output: Option<crate::CommandOutput>,
         exit_code: Option<i32>,
         duration_ms: Option<i64>,
         /// The server's parse of `command`: `read` / `search` / `list_files` actions name the

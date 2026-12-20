@@ -5686,6 +5686,17 @@ impl Root {
                 self.thread_composer.update(cx, |c, cx| {
                     c.restore_run_settings(&state.collaboration_mode, state.permission.clone(), cx)
                 });
+            } else if cfg!(windows) && !self.loaded.contains(&thread.id) {
+                // Do not leak the previous chat's full-access choice into an
+                // unopened thread. Custom defers permissions to the server.
+                let mode = json!({"mode":"default","settings":{
+                    "model":thread.model.as_deref().or_else(|| self.config["model"].as_str()),
+                    "reasoning_effort":thread.reasoning_effort.as_deref()
+                        .or_else(|| self.config["model_reasoning_effort"].as_str())
+                }});
+                self.thread_composer.update(cx, |c, cx| {
+                    c.restore_run_settings(&mode, Permission::Custom, cx)
+                });
             } else if let Some(model) = thread.model.as_deref() {
                 let effort = thread
                     .reasoning_effort
@@ -8663,6 +8674,11 @@ impl Root {
                         self.add_thread(&n.thread, cx);
                     }
                 }
+                "thread/closed" => {
+                    if let Some(id) = params["threadId"].as_str() {
+                        self.loaded.remove(id);
+                    }
+                }
                 "thread/deleted" => {
                     if let Some(id) = params["threadId"].as_str() {
                         storage::thread_deleted(self, id, cx);
@@ -8674,6 +8690,9 @@ impl Root {
                         && let Ok(status) = ThreadStatus::deserialize(&params["status"])
                     {
                         let active = status == ThreadStatus::Active;
+                        if status == ThreadStatus::NotLoaded {
+                            self.loaded.remove(id);
+                        }
                         let awaiting =
                             active
                                 && params["status"]["activeFlags"].as_array().is_some_and(
@@ -9092,8 +9111,10 @@ async fn resume_if(
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     if resume {
-        let params = resume_params(this, id, cx).await?;
-        bridge.request::<_, Value>("thread/resume", params).await?;
+        let mut params = resume_params(this, id, cx).await?;
+        params["excludeTurns"] = json!(true);
+        let started = bridge.request::<_, Value>("thread/resume", params).await?;
+        anyhow::ensure!(started["thread"]["id"] == id, "Unexpected thread on resume");
         this.update(cx, |this, _| this.loaded.insert(id.to_owned()))?;
     }
     Ok(())

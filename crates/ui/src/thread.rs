@@ -2472,6 +2472,9 @@ impl ThreadView {
                         {
                             // A completion without a final snapshot must retain streamed output.
                             *after = before.take();
+                            if let Some(output) = after {
+                                output.finish();
+                            }
                         }
                         if let (
                             ThreadItem::McpToolCall {
@@ -4439,7 +4442,7 @@ mod tests {
             assert!(view.background_terminals().is_empty());
             assert!(matches!(&view.turns[0].items[0],
                 ThreadItem::CommandExecution { status, exit_code: Some(17), aggregated_output: Some(output), .. }
-                    if status == "failed" && output == "actual output\nyes\n"));
+                    if status == "failed" && &**output == "actual output\nyes\n"));
         });
     }
 

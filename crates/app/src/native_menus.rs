@@ -84,6 +84,12 @@ actions!(
 );
 
 pub(crate) fn init(cx: &mut App) {
+    #[cfg(windows)]
+    cx.bind_keys([KeyBinding::new(
+        "ctrl-alt-shift-d",
+        crate::screenshot::windows_background::AttachAppshot,
+        None,
+    )]);
     cx.on_action(|_: &ShowAbout, cx| cx.defer(about::open));
     cx.on_action(|_: &ToggleDebugPanel, cx| cx.defer(features::debug::toggle_panel));
     cx.bind_keys([
@@ -120,7 +126,8 @@ pub(crate) fn init(cx: &mut App) {
 pub(crate) fn actions(root: Div, owner: &crate::Root, cx: &mut Context<crate::Root>) -> Div {
     let root = navigation::actions(root, owner, cx);
     #[cfg(windows)]
-    let root = windows::attach(root, matches!(owner.state.route, crate::Route::Thread(_)));
+    let root = windows::attach(root, matches!(owner.state.route, crate::Route::Thread(_)))
+        .on_action(cx.listener(crate::screenshot::windows_background::attach));
     let root = if active_thread(owner, cx).is_some() {
         root.on_action(cx.listener(|this, _: &TogglePinnedSummary, _, cx| {
             if let Some(thread) = active_thread(this, cx) {

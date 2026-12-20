@@ -749,7 +749,7 @@ pub(super) struct GroupRow {
 pub(super) struct Shell {
     key: String,
     command: String,
-    output: String,
+    output: Option<bridge::CommandOutput>,
     /// `Success`, `Exit code 1`; empty while the command runs.
     footer: String,
 }
@@ -1180,11 +1180,7 @@ fn group_entry<'a>(items: &[&'a ThreadItem]) -> Option<Activity<'a>> {
                         shell: Some(Shell {
                             key: format!("shell-{id}"),
                             command: shell_command(command, command_actions).to_owned(),
-                            output: aggregated_output
-                                .as_deref()
-                                .unwrap_or_default()
-                                .trim_end()
-                                .to_owned(),
+                            output: aggregated_output.clone(),
                             footer,
                         }),
                     }
@@ -1967,6 +1963,8 @@ fn mcp_label(item: &ThreadItem) -> String {
 /// header, `$ command`, the output (144 px max; ponytail: scrolls from the top, the original
 /// sticks to the bottom) and a 27 px footer with `Success` or `Exit code N` at the right.
 fn shell_card(shell: &Shell, t: &Theme) -> Div {
+    // Collapsed groups share the original buffer without expanding or copying it.
+    let output = shell.output.as_deref().unwrap_or_default().trim_end();
     let description = t.text.opacity(0.7);
     let mono =
         |s: String, weight: f32, color: Hsla| text(s, 13., 19.5, weight, color).font_family(MONO);
@@ -2016,7 +2014,7 @@ fn shell_card(shell: &Shell, t: &Theme) -> Div {
                             .child(copy_control(
                                 format!("{}-copy-output", shell.key),
                                 "Copy output",
-                                &shell.output,
+                                output,
                                 t,
                             )),
                     ),
@@ -2037,10 +2035,10 @@ fn shell_card(shell: &Shell, t: &Theme) -> Div {
                     .max_h(px(144.))
                     .overflow_y_scroll()
                     .child(div().p(px(8.)).child(mono(
-                        if shell.output.is_empty() {
+                        if output.is_empty() {
                             "No output".into()
                         } else {
-                            shell.output.clone()
+                            output.to_owned()
                         },
                         500.,
                         description,

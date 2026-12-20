@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, path::Path, process::Command};
 
 #[cfg(target_os = "macos")]
 pub mod appshot;
+#[cfg(windows)]
+pub(crate) mod windows_background;
 mod platform;
 use platform::{Native, Shortcut};
 

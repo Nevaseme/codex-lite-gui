@@ -4,6 +4,12 @@ use anyhow::{Context as _, bail, ensure};
 use bridge::types::Turn;
 use gpui::Div;
 
+// Loading a cold thread as an executor launches its MCP processes and takes
+// the single-writer lock. Reading a saved transcript needs neither.
+fn defer_executor(status: &bridge::types::ThreadStatus, live_turn: bool, special: bool) -> bool {
+    matches!(status, bridge::types::ThreadStatus::NotLoaded) && !live_turn && !special
+}
+
 pub(crate) async fn load_thread(
     bridge: &Bridge,
     this: &WeakEntity<Root>,
@@ -17,10 +23,17 @@ pub(crate) async fn load_thread(
             json!({"threadId": id, "includeTurns": false}),
         )
         .await?;
-    if response["thread"]["threadSource"] == "automation" {
+    let temporary = response["thread"]["ephemeral"] == true;
+    let automation = response["thread"]["threadSource"] == "automation";
+    if automation {
         this.update(cx, |this, _| this.automation_threads.insert(id.to_owned()))?;
     }
     let mut thread = serde_json::from_value::<ThreadReadResponse>(response)?.thread;
+    // The CLI rejects both turns/list and includeTurns for ephemeral chats.
+    // Only reconnect to an existing in-memory thread; do not resume it from disk.
+    if temporary {
+        return Ok((thread, None));
+    }
     match turns_page(bridge, id, None).await {
         Ok((turns, cursor)) => {
             thread.turns = turns;
@@ -32,7 +45,17 @@ pub(crate) async fn load_thread(
             thread = bridge.thread_read(id, true).await?.thread;
         }
     }
-    let settings = if resume {
+    let lazy = cfg!(windows)
+        && std::env::var_os("CODEX_LITE_EAGER_RESUME").is_none()
+        && defer_executor(
+            &thread.status,
+            thread
+                .turns
+                .iter()
+                .any(|turn| turn.status == bridge::types::TurnStatus::InProgress),
+            automation || thread.turns.is_empty(),
+        );
+    let settings = if resume && !lazy {
         let mut params = resume_params(this, id, cx).await?;
         params["excludeTurns"] = json!(true);
         match bridge.request::<_, Value>("thread/resume", params).await {
@@ -422,6 +445,17 @@ fn restore_focus(focused: Option<gpui::FocusHandle>, window: &mut Window, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_saved_inactive_transcripts_skip_resume() {
+        use bridge::types::ThreadStatus::*;
+        assert!(defer_executor(&NotLoaded, false, false));
+        assert!(!defer_executor(&NotLoaded, false, true));
+        assert!(!defer_executor(&NotLoaded, true, false));
+        for status in [Active, Idle, SystemError, Other] {
+            assert!(!defer_executor(&status, false, false));
+        }
+    }
 
     fn response() -> Value {
         json!({

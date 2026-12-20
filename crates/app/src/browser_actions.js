@@ -5,7 +5,7 @@
         !e.closest('[inert],[aria-hidden=true]');
     const clean = s => (s || '').slice(0, 300).replace(/\s+/g, ' ').trim().slice(0, 88);
     const editable = 'textarea,input:not([type]),input[type=text],input[type=search]';
-    const buttons = 'a[href],button,[role=button],input[type=checkbox],input[type=radio]';
+    const buttons = 'a[href],button,input[type=submit],[role=button],input[type=checkbox],input[type=radio]';
     const controls = buttons + ',' + editable + ',select';
     const allowedLink = e => {
         if (!e.matches('a')) return true;
@@ -37,7 +37,7 @@
             const rect = e.getBoundingClientRect();
             if (rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) continue;
             const id = prefix + (state.items.size + 1);
-            const type = e.matches('a') ? 'link' : e.matches('button,[role=button]') ? 'button' : e.type;
+            const type = e.matches('a') ? 'link' : e.matches('button,[role=button],input[type=submit]') ? 'button' : e.type;
             let line = id + ' ' + type + ' ' + label(e);
             if (/^(checkbox|radio)$/.test(type)) line += e.checked ? ' [x]' : ' [ ]';
             if (e.matches('select')) {
@@ -58,27 +58,53 @@
         window.scrollTo({top:y,behavior:'instant'});
         return inspect();
     }
-    let e;
-    if (selector.startsWith('@')) {
-        const ref = state.items.get(selector);
-        e = ref?.[0].deref();
-        if (!e || identity(e) !== ref[1]) throw Error('Expired target');
-    } else {
-        const matches = document.querySelectorAll(selector);
-        if (matches.length !== 1) throw Error('Use a unique selector');
-        e = matches[0];
+    function resolve(selector) {
+        let e;
+        if (selector.startsWith('@')) {
+            const ref = state.items.get(selector);
+            e = ref?.[0].deref();
+            if (!e || identity(e) !== ref[1]) throw Error('Expired target');
+        } else {
+            const matches = document.querySelectorAll(selector);
+            if (matches.length !== 1) throw Error('Use a unique selector');
+            e = matches[0];
+        }
+        if (!visible(e) || e.matches(':disabled,[aria-disabled=true]')) throw Error('Target unavailable');
+        return e;
     }
-    if (!visible(e) || e.matches(':disabled,[aria-disabled=true]')) throw Error('Target unavailable');
-    if (action === 'click' && e.matches(buttons) && allowedLink(e)) {
+    function safeButton(b) {
+        if (!b.matches('button,[role=button],input[type=submit]') || b.matches('a,[download]')) return false;
+        if (!b.form || b.type !== 'submit') return true;
+        const target = b.formTarget || b.form.target || document.querySelector('base')?.target;
+        const action = b.hasAttribute('formaction') ? b.formAction : b.form.action;
+        return (!target || target === '_self') && new URL(action, location.href).origin === location.origin;
+    }
+    const e = resolve(selector);
+    if (action === 'click' && e.matches(buttons) && allowedLink(e) &&
+        (!e.matches('button,input[type=submit]') || safeButton(e))) {
         e.click();
         return 'Clicked';
     }
-    if (action === 'type' && e.matches(editable) && ['text','search','textarea'].includes(e.type) &&
+    if ((action === 'type' || action === 'fill_submit') && e.matches(editable) && ['text','search','textarea'].includes(e.type) &&
         !e.readOnly && !/password|one-time-code|cc-/.test(e.autocomplete)) {
-        e.value = value;
+        const [text, button] = action === 'type' ? [value] : JSON.parse(value);
+        const submit = button == null ? null : resolve(button);
+        if (submit && (!safeButton(submit) || (e.form && e.form !== submit.form))) {
+            throw Error('Choose a submit button on this form');
+        }
+        const key = submit && identity(submit);
+        e.value = text;
         e.dispatchEvent(new Event('input', {bubbles:true}));
         e.dispatchEvent(new Event('change', {bubbles:true}));
-        return 'Entered text';
+        if (!submit) return 'Entered text';
+        // Page event handlers can swap or retarget either element.
+        if (resolve(button) !== submit || resolve(selector) !== e || e.value !== text ||
+            key !== identity(submit) || !safeButton(submit) || (e.form && e.form !== submit.form)) {
+            throw Error('Form changed after typing. Inspect before submitting.');
+        }
+        submit.click();
+        return 'Clicked once. Page text:\n' + clean(document.title) + '\n' +
+            (document.body?.innerText ?? '').slice(0, 1400);
     }
     if (action === 'select' && e.matches('select:not([multiple])')) {
         const choices = Array.from(e.options).filter(o => o.label === value && !o.matches(':disabled'));
