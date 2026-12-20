@@ -1,8 +1,8 @@
 # Release mode examples can enable test-support and produce another set of
 # GPUI rlibs. Match Cargo's actual bin dependency fingerprints, never mix them.
-function Get-LiteReleaseLibrary([string]$DepsPath, [string]$Library) {
+function Get-LiteReleaseLibrary([string]$DepsPath, [string]$Library, [string]$Consumer="app-*/bin-codex-gpui.json") {
     $fingerprints=Join-Path (Split-Path -Parent $DepsPath) '.fingerprint'
-    $built=Get-ChildItem -Path "$fingerprints/app-*/bin-codex-gpui.json" -File |
+    $built=Get-ChildItem -Path "$fingerprints/$Consumer" -File |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     if(!$built){throw 'Build codex-gpui in release mode first.'}
     $manifest=Get-Content -LiteralPath $built.FullName -Raw |ConvertFrom-Json -AsHashtable

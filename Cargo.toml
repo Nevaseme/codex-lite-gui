@@ -5,7 +5,7 @@ default-members = ["crates/*"]
 # Vendored gpui (Blink pixel snapping) and gpui_apple (Skia glyph blend); used through
 # [patch], not members. Vendored rrule 0.14.0 (original recurrence limits) is a path dependency.
 # The macOS platform is a member so its native payload tests can run.
-exclude = ["crates/textsys/gpui", "crates/textsys/gpui_apple", "vendor/rrule", "vendor/tungstenite"]
+exclude = ["crates/textsys/gpui", "crates/textsys/gpui_apple", "vendor/gpui_windows", "vendor/rrule", "vendor/tungstenite"]
 
 [workspace.package]
 # The app version: tools/version.sh prints it and bumps it.
@@ -32,6 +32,7 @@ calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee
 gpui = { path = "crates/textsys/gpui" }
 gpui_apple = { path = "crates/textsys/gpui_apple" }
 gpui_macos = { path = "vendor/gpui_macos" }
+gpui_windows = { path = "vendor/gpui_windows" }
 
 [profile.dev]
 debug = "limited"

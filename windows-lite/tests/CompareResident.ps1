@@ -39,6 +39,14 @@ function Get-Snapshot {
     } while($changed)
     $perf=@{}
     foreach($p in (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Property IDProcess,WorkingSetPrivate)){$perf[[int]$p.IDProcess]=[long]$p.WorkingSetPrivate}
+    # UMA allocations can overlap other counters and are never added to private RAM.
+    $shared=$null
+    $gpu=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -Property Name,SharedUsage -ErrorAction SilentlyContinue
+    foreach($g in $gpu){
+        if($g.Name -match '^pid_(\d+)_' -and $ids.ContainsKey([int]$Matches[1])){
+            $shared=[long]$shared+[long]$g.SharedUsage
+        }
+    }
     $total=0L;$private=0L;$miss=0;$engine=0L
     foreach($item in $all){
         $id=[int]$item.ProcessId
@@ -55,6 +63,7 @@ function Get-Snapshot {
         HistoryFrame=[bool]$RequireHistoryFrame
         Processes=$ids.Count; Missing=$miss; BuildRunning=([bool]($all.Name -match '^(rustc|link|cl|cmake)\.exe$'))
         Dedicated=[math]::Round($total/1MB,2);Commit=[math]::Round($private/1MB,2)
+        SharedGpu=if($null -ne $shared){[math]::Round($shared/1MB,2)}
         Cli=[math]::Round($engine/1MB,2);Gui=[math]::Round($perf[$ui.Id]/1MB,2)
         GuiPrivate=$m[0];GuiImages=$m[1];GuiMapped=$m[2];GuiLarge=$m[3];GuiSmall=$m[4];GuiShareable=$m[5]
         Home=[bool]$HomeView;Small=[bool]$SmallWindow;KeepHeap=[bool]$NoHeapOptimization
