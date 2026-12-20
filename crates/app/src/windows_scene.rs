@@ -40,13 +40,14 @@ pub(crate) enum Operation {
     Act,
     ActAndCheck,
     Fill(String),
+    FillAndCheck(String),
     ScrollUp,
     ScrollDown,
 }
 
 impl Operation {
     pub fn check_after(&self) -> bool {
-        matches!(self, Self::ActAndCheck | Self::ScrollUp | Self::ScrollDown)
+        matches!(self, Self::ActAndCheck | Self::FillAndCheck(_) | Self::ScrollUp | Self::ScrollDown)
     }
 }
 
@@ -91,7 +92,7 @@ impl Scene {
             ("button" | "menu" | "link", Operation::Act | Operation::ActAndCheck) => "実行",
             ("checkbox", Operation::Act | Operation::ActAndCheck) => "切り替え",
             ("tab" | "radio" | "item", Operation::Act | Operation::ActAndCheck) => "選択",
-            ("edit", Operation::Fill(_)) => "入力内容の置換",
+            ("edit", Operation::Fill(_) | Operation::FillAndCheck(_)) => "入力内容の置換",
             ("scroll", Operation::ScrollUp) => {
                 ensure!(
                     c.scroll_percent.map(f64::from_bits) != Some(0.0),

@@ -83,6 +83,14 @@ impl Target {
             .find(|t| t.key() == key)
             .context("Window changed. List windows again.")
     }
+    pub fn by_title(title: &str) -> Result<Option<Self>> {
+        Ok(Self::unique_title(visible()?, title))
+    }
+    pub(super) fn unique_title(rows: Vec<Self>, title: &str) -> Option<Self> {
+        let mut matches = rows.into_iter().filter(|t| t.title == title);
+        let target = matches.next()?;
+        matches.next().is_none().then_some(target)
+    }
     fn validate(&self) -> Result<()> {
         ensure!(
             Self::find(&self.key())? == *self,
@@ -379,7 +387,7 @@ pub(crate) fn run(target: &Target, request: Request<'_>) -> Result<Option<Scene>
                         && !pattern.CurrentIsReadOnly()?.as_bool(),
                     "Protected input"
                 );
-                let Operation::Fill(text) = op else {
+                let (Operation::Fill(text) | Operation::FillAndCheck(text)) = op else {
                     anyhow::bail!("Missing text")
                 };
                 pattern.SetValue(&::windows::core::BSTR::from(text.as_str()))?;

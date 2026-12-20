@@ -620,6 +620,8 @@ fn open_primary_with_presentation(
         Kind::Primary,
         if qa::ENABLED {
             "Codex GPUI QA"
+        } else if qa::measuring_history() {
+            "Codex Lite GUI  [メモリ測定中・保存済みの会話を表示しています]"
         } else if cfg!(windows) {
             "Codex Lite GUI"
         } else {
@@ -627,7 +629,11 @@ fn open_primary_with_presentation(
         },
     );
     spec.bounds = Some(primary_bounds(&state, cx));
-    spec.presentation = presentation;
+    spec.presentation = if qa::measuring_history() && presentation == Presentation::Foreground {
+        Presentation::Background
+    } else {
+        presentation
+    };
     let handle = open(spec, cx, |window, cx| {
         cx.new(|cx| Root::new(state, bridge, events, cwd, window, cx))
     })?;

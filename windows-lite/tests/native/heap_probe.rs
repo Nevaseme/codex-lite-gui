@@ -19,10 +19,9 @@ mod profile {
         if let Some(item) = LARGE.get(COUNT.fetch_add(1, Relaxed)) {
             item.store(len, Relaxed);
         }
-        if cfg!(trace_allocations) && len > 7_000_000
-            && !len.is_power_of_two()
+        if cfg!(trace_allocations) && len >= 2 * 1024 * 1024
             && let Ok(mut traces) = TRACE.try_lock()
-            && traces.len() < 6
+            && traces.len() < 12
             && !traces.iter().any(|(n, _)| *n == len)
         {
             traces.push((len, std::backtrace::Backtrace::force_capture()));

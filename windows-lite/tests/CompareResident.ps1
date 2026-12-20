@@ -16,6 +16,7 @@ $env:CODEX_BIN=(Get-Command codex.exe).Source
 $env:CODEX_LITE_TRACE_METHODS='1'
 $env:CODEX_GPUI_CWD=(Resolve-Path "$PSScriptRoot\..\..").Path
 $env:CODEX_LITE_QA_THREAD=$ThreadId.ToString()
+$env:CODEX_LITE_QA_MEASURE='1'
 if ($NoHeapOptimization){$env:CODEX_LITE_KEEP_HEAP_CACHE='1'}
 $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
 $dest=New-Item -ItemType Directory -Path "$env:CODEX_GPUI_CWD\target\measurements\diag-$tag"
@@ -51,6 +52,7 @@ function Get-Snapshot {
     $m=[LiteFootprint]::Sample($ui,$hw)
     [pscustomobject]@{
         Run=$i; Build=$name; FromFrameSec=[math]::Round($clock.Elapsed.TotalSeconds,2); ReadyMs=$ready
+        HistoryFrame=[bool]$RequireHistoryFrame
         Processes=$ids.Count; Missing=$miss; BuildRunning=([bool]($all.Name -match '^(rustc|link|cl|cmake)\.exe$'))
         Dedicated=[math]::Round($total/1MB,2);Commit=[math]::Round($private/1MB,2)
         Cli=[math]::Round($engine/1MB,2);Gui=[math]::Round($perf[$ui.Id]/1MB,2)
@@ -108,15 +110,20 @@ for($i=1;$i -le $Rounds;$i++){
             $ready=$clock.ElapsedMilliseconds
             $clock.Restart()
             Write-Host "$name cycle $i ready marker $ready ms (frame required $RequireHistoryFrame)"
+            $samples=[Collections.Generic.List[object]]::new()
             Start-Sleep -Seconds 15
             do {
                 $m=Get-Snapshot
-                $m |Export-Csv -LiteralPath "$dest\data.csv" -Append -NoTypeInformation
+                $samples.Add($m)
                 Write-Host "$name private $($m.Dedicated) GUI $($m.Gui) CLI $($m.Cli) image/map/large/small $($m.GuiImages) $($m.GuiMapped) $($m.GuiLarge) $($m.GuiSmall)"
                 $pause=[math]::Min(5,$Seconds+15-$clock.Elapsed.TotalSeconds)
                 if($pause -gt 0){Start-Sleep -Milliseconds ([int]($pause*1000))}
             }while($clock.Elapsed.TotalSeconds -lt $Seconds+15)
-            if((Get-Content -Raw -LiteralPath "$root\methods.log") -match 'turn/start|thread/resume'){throw 'Executor started'}
+            if((Get-Content -Raw -LiteralPath "$root\methods.log") -match 'turn/start|thread/resume|lite/draftActivity'){
+                $samples |Export-Csv -LiteralPath "$dest\excluded-$i-$pos.csv" -NoTypeInformation
+                throw 'Executor started. This launch was isolated from the idle dataset.'
+            }
+            $samples |Export-Csv -LiteralPath "$dest\data.csv" -Append -NoTypeInformation
         }finally{
             if (Test-Path -LiteralPath "$root\ui.log") {
                 Get-Content -LiteralPath "$root\ui.log" | Where-Object { $_ -like 'PROFILE *' } |

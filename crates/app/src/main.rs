@@ -218,7 +218,7 @@ fn main() {
                 Err(error) => eprintln!("codex-gpui: {error:#}"),
             }
         }
-        if !app::qa::ENABLED {
+        if !app::qa::ENABLED && !app::qa::measuring_history() {
             cx.activate(true);
         }
     });

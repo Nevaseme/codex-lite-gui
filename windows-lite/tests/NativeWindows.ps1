@@ -1,11 +1,28 @@
 # A local WinForms fixture. Operates only the controls in the new test window.
 [CmdletBinding()]
-param([string]$Fixture)
+param([string]$Fixture, [switch]$Passive)
 $ErrorActionPreference = 'Stop'
 if ($Fixture) {
     $name = $Fixture
     Add-Type -AssemblyName System.Windows.Forms
-    $form=New-Object System.Windows.Forms.Form
+    if ($Passive) {
+        # The unattended UIA test must not take keyboard focus from the user's app.
+        Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing.Primitives,System.Drawing.Common,System.ComponentModel.Primitives,System.Windows.Forms.Primitives,System.ComponentModel,System.ComponentModel.TypeConverter -TypeDefinition @'
+public sealed class PassiveTestWindow : System.Windows.Forms.Form {
+    protected override bool ShowWithoutActivation => true;
+    protected override System.Windows.Forms.CreateParams CreateParams {
+        get {
+            var p = base.CreateParams;
+            p.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+            return p;
+        }
+    }
+}
+'@
+        $form=New-Object PassiveTestWindow
+    } else {
+        $form=New-Object System.Windows.Forms.Form
+    }
     $form.Text=$name;$form.Width=570;$form.Height=415
     $counter=New-Object System.Windows.Forms.Button
     $counter.Text='LiteCounter'; $counter.width=150; $counter.Left=15;$counter.Top=16
@@ -43,6 +60,7 @@ if ($Fixture) {
     $save.Text='SaveAs';$save.Left=20;$save.Top=254;$form.Controls.Add($save)
     $save.Add_Click({
         if($fileBox.Text -cne '報告 01'){ $result.Text='WrongName';return }
+        if($inputBox.Text -cne 'LiteFill'){ $result.Text='UnexpectedInput';return }
         $path=Join-Path $folder '報告 01.json'
         if(Test-Path -LiteralPath $path){$result.Text='Conflict';return}
         $data=@{query=$inputBox.Text;check=$check.Checked;choice=$radio.Checked}
@@ -91,7 +109,7 @@ foreach ($library in 'anyhow','windows') {
 & rustc @flags (Join-Path $PSScriptRoot 'native\windows_probe.rs') -o "$temp\probe.exe"
 if ($LASTEXITCODE) {throw 'Cannot build Windows probe.'}
 $name = 'LiteTestOnly'+[guid]::NewGuid().ToString('N')
-$window = Start-Process -FilePath (Get-Command pwsh.exe).Source -ArgumentList @('-NoProfile','-STA','-File',('"' + $PSCommandPath + '"'),'-Fixture',$name) -WorkingDirectory $temp.FullName -WindowStyle Hidden -PassThru -RedirectStandardError "$temp\fixture.err"
+$window = Start-Process -FilePath (Get-Command pwsh.exe).Source -ArgumentList @('-NoProfile','-STA','-File',('"' + $PSCommandPath + '"'),'-Fixture',$name,'-Passive') -WorkingDirectory $temp.FullName -WindowStyle Hidden -PassThru -RedirectStandardError "$temp\fixture.err"
 try {
     Start-Sleep -Seconds 5
     if ($window.HasExited) {throw (Get-Content "$temp\fixture.err" -Raw)}

@@ -8,6 +8,13 @@ use std::{
 };
 
 pub const ENABLED: bool = option_env!("CODEX_GPUI_QA").is_some();
+/// Observe a normal history view without taking the user's keyboard focus.
+/// Never suppress or alter the stored turns, including past errors.
+pub fn measuring_history() -> bool {
+    cfg!(windows)
+        && std::env::var("CODEX_LITE_QA_MEASURE").as_deref() == Ok("1")
+        && std::env::var_os("CODEX_LITE_QA_THREAD").is_some()
+}
 pub const REVISION: &str = match option_env!("CODEX_GPUI_REVISION") {
     Some(revision) => revision,
     None => "development",

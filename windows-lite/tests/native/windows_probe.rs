@@ -46,6 +46,10 @@ fn main() {
         })
         .unwrap();
     let row = observation::Target::find(id).unwrap();
+    assert_eq!(observation::Target::by_title(&target).unwrap().as_ref(), Some(&row));
+    assert!(observation::Target::by_title(&target[..8]).unwrap().is_none());
+    assert!(observation::Target::unique_title(vec![row.clone(), row.clone()], &target).is_none());
+    println!("PASS exact title resolves the same window, partial and ambiguous names rejected");
     let mut initial = inspect(&row).unwrap();
     let summary = initial.report(None);
     println!("FULL {}", summary.replace('\n', "|"));
@@ -82,6 +86,7 @@ fn main() {
     println!("PASS local caption validation and reuse without model inference");
     let n = index(&initial, "UseLite");
     assert!(initial.action(n, &Operation::Fill("bad".into())).is_err());
+    assert!(initial.action(n, &Operation::FillAndCheck("bad".into())).is_err());
     assert!(initial.action(0, &Operation::Act).is_err());
     let (delta, checked) = act(&inspect_baseline, n, &Operation::ActAndCheck, None).unwrap();
     let checked = checked.unwrap();
@@ -137,7 +142,13 @@ fn main() {
     assert!(up.unwrap().report(Some(&start)).ends_with("unchanged"));
     println!("PASS scoped page down/up, wrong refs, top edge, stale scroll rejection");
     let snapshot = inspect(&row).unwrap();
-    act(&snapshot,edit_index(&snapshot,"FileName"),&Operation::Fill("報告 01".into()),None).unwrap();
+    let (diff, refreshed) = act(
+        &snapshot,edit_index(&snapshot,"FileName"),&Operation::FillAndCheck("報告 01".into()),None
+    ).unwrap();
+    let refreshed = refreshed.expect("new state after fill");
+    assert_ne!(refreshed.token(), snapshot.token());
+    assert!(!diff.contains("報告 01") && !refreshed.report(None).contains("報告 01"));
+    println!("PASS fill_and_check returns fresh, redacted observation");
     pause();
     for (name,expected) in [("SaveAs","Saved"),("NewDocument","Empty"),("Reopen","Verified")] {
         let scene=inspect(&row).unwrap();
