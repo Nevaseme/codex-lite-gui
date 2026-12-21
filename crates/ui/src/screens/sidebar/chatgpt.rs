@@ -1,5 +1,4 @@
-//! The ChatGPT and Work modes' sidebar: Projects and Recents stay, and Recents also lists the
-//! account's ChatGPT conversations (`GET /conversations`, loaded by the owner).
+//! ChatGPT and Work show account conversations. Codex keeps the local project and thread lists.
 
 use super::{HomeSidebar, RADIUS_ROW};
 use crate::{focus, text};
@@ -37,15 +36,14 @@ impl HomeSidebar {
         &self.chatgpt_chats
     }
 
-    /// The original's `chatgpt-conversations` query drops a failed page without a message,
-    /// so only a loaded page replaces the rows.
+    /// Keep the last successful page visible during refresh and on failure.
     pub fn set_chatgpt_chats(&mut self, chats: Vec<ChatGptChat>, cx: &mut Context<Self>) {
         self.chatgpt_status = super::ListState::Ready;
         self.chatgpt_chats = chats;
         cx.notify();
     }
 
-    /// The ChatGPT rows under the local Recents rows, or nothing in Codex mode.
+    /// Cloud conversation rows are visible only on the ChatGPT surface.
     pub(super) fn chatgpt_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let rows: Vec<_> = if self.chatgpt_surface() {
             self.chatgpt_chats
