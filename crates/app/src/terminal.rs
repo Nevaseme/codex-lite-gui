@@ -2389,3 +2389,26 @@ mod tests {
         assert_eq!(super::Root::environment_action_command(&config, 10), None);
     }
 }
+
+/// The header control is optional. The keyboard shortcut always remains available.
+pub(crate) struct PanelToggle;
+impl Render for PanelToggle {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let hover = t.ghost_hover;
+        div()
+            .id("lite-bottom-panel")
+            .role(gpui::Role::Button)
+            .aria_label(ui::ja::tr("Bottom panel"))
+            .tab_index(0)
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .child(ui::icon::icon("terminal", 16., t.text_tertiary))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleBottomPanel), cx))
+    }
+}

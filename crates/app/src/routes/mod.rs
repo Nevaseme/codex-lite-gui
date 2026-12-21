@@ -363,6 +363,20 @@ impl Root {
             shell.can_go_forward = can_forward;
             // Thread routes: `with_side_panel` below sets its own.
             shell.new_tab = first_run.is_none();
+            let show_toggle = cfg!(windows)
+                && first_run.is_none()
+                && home
+                && !self.bridge.is_acp()
+                && !cx.try_global::<host_settings::Settings>().is_some_and(|s| {
+                    s.read_all().get("lite-bottom-panel") == Some(&Value::Bool(false))
+                });
+            if show_toggle {
+                shell
+                    .header_actions
+                    .get_or_insert_with(|| cx.new(|_| terminal::PanelToggle).into());
+            } else if cfg!(windows) {
+                shell.header_actions = None;
+            }
             shell.chat_chrome = first_run.is_none();
             shell.main_composited = false;
             shell.set_main(main, cx);

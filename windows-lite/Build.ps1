@@ -47,7 +47,7 @@ try{
     }finally{$env:CODEX_LITE_BUNDLE_KIRO=$bundle;$env:CARGO_HOME=$previous;Pop-Location}
     New-Item -ItemType Directory -Force -Path $release | Out-Null
     Copy-Item -LiteralPath "$root\target\x86_64-pc-windows-msvc\release\codex-gpui.exe" -Destination "$release\codex-lite-gui.exe"
-    Copy-Item -LiteralPath "$PSScriptRoot\target\release\codex-session.exe","$PSScriptRoot\Mobile.ps1","$PSScriptRoot\Measure.ps1","$root\LICENSE","$root\README.md" -Destination $release
+    Copy-Item -LiteralPath "$PSScriptRoot\target\release\codex-session.exe","$PSScriptRoot\Mobile.ps1","$PSScriptRoot\Agent.ps1","$PSScriptRoot\Measure.ps1","$root\LICENSE","$root\README.md" -Destination $release
     if($WindowsBackground){
         Copy-Item -LiteralPath "$PSScriptRoot\background\target\release\windows-background-lite.exe" -Destination $release
     }

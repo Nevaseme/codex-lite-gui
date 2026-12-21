@@ -74,7 +74,14 @@ pub(super) fn page(root: &mut Root, window: &mut Window, cx: &mut Context<Root>)
         root.settings_integrations.clone(),
         cx,
     );
-    page.update(cx, |page, _| page.set_toaster(root.toaster.clone()));
+    page.update(cx, |page, cx| {
+        page.set_toaster(root.toaster.clone());
+        page.configure_defaults(
+            &root.permission_profiles,
+            crate::host::LocalHost::lite_file_targets(),
+            cx,
+        );
+    });
     page.update(cx, |_, cx| {
         cx.observe_global::<host_settings::Settings>(|page, cx| {
             let grants = cx

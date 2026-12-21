@@ -231,7 +231,19 @@ fn translation(s: &str) -> Option<&'static str> {
         "On" => "オン",
         "Off" => "オフ",
         "Permissions" => "権限",
+        "Use Codex configuration" => "Codex の設定に従う",
+        "Read only" => "読み取り専用",
+        "File Explorer" => "エクスプローラー",
+        "Notepad" => "メモ帳",
+        "Choose permissions for new local Codex chats. Existing chats keep their permissions." => "新しいローカルの Codex チャットに適用します。既存のチャットの権限は変わりません。",
+        "The connected host has not provided alternative permission profiles." => "接続先から選択可能な権限が提供されていません。Codex の権限設定を確認してください。",
+        "Fast" => "高速",
+        "Ultra fast" => "超高速",
+        "Choose the speed for new Codex chats" => "新規チャットの速度です。高速モードは利用枠を多く消費する場合があります。",
+        "Choose where to open local files. Folders open in File Explorer." => "ローカルファイルの開き方を選択します。フォルダーはエクスプローラーで開きます。",
+        "Unavailable in Lite on Windows" => "Windows 版 Lite では未対応",
         "Default permissions" => "既定の権限",
+        "Show Full access in the composer" => "入力欄の選択肢に「フルアクセス」を表示",
         "By default, ChatGPT can read and edit files in its workspace. It can ask for additional access when needed" => {
             "既定ではワークスペース内のファイルの読み取りと編集が可能です。必要に応じて追加の権限を求めます"
         }

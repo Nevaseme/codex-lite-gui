@@ -620,6 +620,83 @@ pub(crate) fn permission_rows(profiles: &Value, config: &Value) -> Vec<Permissio
         .collect()
 }
 
+/// Lite defaults are scoped to new local chats. Do not offer full access as a
+/// persistent override or use a workspace preset for a read-only managed host.
+pub fn lite_permission_presets(
+    profiles: &Value,
+    config: &Value,
+) -> Vec<(&'static str, &'static str)> {
+    let mut options = vec![("config", "Use Codex configuration")];
+    let Some(profiles_list) = profiles["data"].as_array() else {
+        return options;
+    };
+    let allows = |id: &str| {
+        profiles_list
+            .iter()
+            .any(|p| p["id"] == id && p["allowed"] == true)
+    };
+    if allows(":read-only") {
+        options.push(("read", "Read only"));
+    }
+    if allows(":workspace") {
+        for row in permission_rows(profiles, config)
+            .into_iter()
+            .filter(|row| row.disabled.is_none())
+        {
+            match row.permission {
+                Permission::Ask => options.push(("ask", "Ask for approval")),
+                Permission::ApproveForMe => options.push(("review", "Approve for me")),
+                _ => {}
+            }
+        }
+    }
+    options
+}
+
+pub fn lite_default_permission(profiles: &Value, config: &Value, key: &str) -> Permission {
+    let permitted = lite_permission_presets(profiles, config)
+        .iter()
+        .any(|(id, _)| *id == key);
+    match key {
+        "read" if permitted => Permission::Named(":read-only".into()),
+        "ask" if permitted => Permission::Ask,
+        "review" if permitted => Permission::ApproveForMe,
+        _ if matches!(permission_rows(profiles,config).as_slice(), [r] if r.permission == Permission::Managed) => {
+            Permission::Managed
+        }
+        _ => Permission::from_config(config),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn permission_defaults_never_bypass_host_requirements() {
+    let profiles =
+        json!({"data":[{"id":":read-only","allowed":true},{"id":":workspace","allowed":false}]});
+    assert_eq!(
+        lite_default_permission(&profiles, &json!({}), "read"),
+        Permission::Named(":read-only".into())
+    );
+    assert_eq!(
+        lite_default_permission(&profiles, &json!({}), "ask"),
+        Permission::Custom
+    );
+    let profiles = json!({"data":[{"id":":workspace","allowed":true}],
+        "requirements":{"allowedApprovalsReviewers":["user"]}});
+    assert_eq!(
+        lite_default_permission(&profiles, &json!({}), "ask"),
+        Permission::Ask
+    );
+    assert_eq!(
+        lite_default_permission(&profiles, &json!({}), "review"),
+        Permission::Custom
+    );
+    assert_eq!(
+        lite_default_permission(&profiles, &json!({}), "full"),
+        Permission::Custom
+    );
+}
+
 impl Permission {
     const ALL: [Self; 4] = [
         Self::Ask,
@@ -653,6 +730,7 @@ impl Permission {
             Self::ApproveForMe => "Approve for me",
             Self::FullAccess => "Full access",
             Self::Custom => "Custom",
+            Self::Named(name) if name.as_ref() == ":read-only" => crate::ja::tr("Read only"),
             Self::Named(name) => name,
             Self::Managed => "Managed",
         }
@@ -3228,6 +3306,11 @@ impl Composer {
 
     /// `profiles` is `permissionProfile/list` with `configRequirements/read` under
     /// `requirements`; `config` is `config/read` (its `guardian_approval` feature).
+    pub fn set_new_chat_permission(&mut self, value: Permission, cx: &mut Context<Self>) {
+        self.permission = value;
+        cx.notify();
+    }
+
     pub fn set_permission_profiles(
         &mut self,
         profiles: &Value,

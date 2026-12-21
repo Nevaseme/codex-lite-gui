@@ -200,6 +200,10 @@ pub fn show(window: &Window) {
     }
 }
 pub fn close(window: &Window, cx: &App) -> bool {
+    // ACP owns its stdio child. It must never quit the separate Codex broker.
+    if std::env::var_os("CODEX_GPUI_ACP").is_some() {
+        return true;
+    }
     let mode = cx
         .try_global::<crate::host_settings::Settings>()
         .and_then(|s| s.read_all().get("lite-close").cloned())
@@ -264,4 +268,28 @@ pub(crate) fn choose_menu(h: HWND, items: &[&str]) -> Option<usize> {
         DestroyMenu(menu);
         (id as usize).checked_sub(1)
     }
+}
+
+/// User-selected folders only. Never find an executable via the project's working directory.
+pub(crate) fn open_antigravity(dir: &std::path::Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        dir.is_absolute() && dir.is_dir(),
+        "作業フォルダーが見つかりません。"
+    );
+    let agy = std::env::var_os("LOCALAPPDATA")
+        .map(|root| std::path::PathBuf::from(root).join("agy").join("bin").join("agy.exe"))
+        .filter(|path| path.is_absolute() && path.is_file())
+        .ok_or_else(|| anyhow::anyhow!("Antigravity CLI が標準の場所にありません。別の場所の場合は Agent.ps1 -Executable で指定してください。"))?;
+    let args = serde_json::to_string(&(agy, "acp"))?;
+    Command::new(std::env::current_exe()?)
+        .current_dir(dir)
+        .env("CODEX_GPUI_CWD", dir)
+        .env("CODEX_GPUI_ACP", args)
+        .env("CODEX_LITE_AGENT", "antigravity")
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
 }

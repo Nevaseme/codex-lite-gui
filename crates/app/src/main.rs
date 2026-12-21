@@ -35,6 +35,15 @@ fn main() {
     }
     let launch_path = std::env::args().nth(1);
     let mut state = State::load();
+    #[cfg(windows)]
+    if std::env::var_os("CODEX_GPUI_ACP").is_some() {
+        // Sessions belong to the running stdio child. Never restore a stale
+        // thread or silently replace the workspace the user just selected.
+        state.route = app::Route::Home;
+        state.project_root = std::env::var("CODEX_GPUI_CWD")
+            .ok()
+            .filter(|p| !p.is_empty());
+    }
     if let Some(route) = launch_path.as_deref().and_then(|path| {
         app::Route::remote_path(path)
             .or_else(|| app::Route::pull_request_path(path))

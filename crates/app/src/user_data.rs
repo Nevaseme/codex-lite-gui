@@ -16,6 +16,14 @@ pub fn user_data_root() -> PathBuf {
 
 /// The directory of one app, such as `codex-gpui`, under [`user_data_root`].
 pub fn user_data_dir(app: &str) -> PathBuf {
+    if cfg!(windows) && app == "codex-gpui" && std::env::var_os("CODEX_GPUI_ACP").is_some() {
+        // A separate single-instance socket and UI state for each agent.
+        let mut key = std::hash::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        std::env::var_os("CODEX_GPUI_ACP").hash(&mut key);
+        std::env::var_os("CODEX_GPUI_CWD").hash(&mut key);
+        return user_data_root().join(format!("lite-acp-{:016x}", key.finish()));
+    }
     user_data_root().join(app)
 }
 

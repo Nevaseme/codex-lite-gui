@@ -22,6 +22,24 @@ struct Target {
 }
 
 const TARGETS: &[Target] = &[
+    #[cfg(windows)]
+    Target {
+        id: "notepad",
+        label: "Notepad",
+        kind: "editor",
+        icon: "/apps/file-explorer.png",
+        mac: false,
+        linux: false,
+    },
+    #[cfg(windows)]
+    Target {
+        id: "kiro",
+        label: "Kiro",
+        kind: "editor",
+        icon: "/apps/vscode.png",
+        mac: false,
+        linux: false,
+    },
     Target {
         id: "vscode",
         label: "VS Code",
@@ -251,6 +269,18 @@ struct Query {
 
 impl Target {
     fn supported(&self) -> bool {
+        if cfg!(windows) {
+            return matches!(
+                self.id,
+                "systemDefault"
+                    | "fileManager"
+                    | "notepad"
+                    | "vscode"
+                    | "cursor"
+                    | "kiro"
+                    | "antigravity"
+            );
+        }
         if cfg!(target_os = "macos") {
             self.mac
         } else if cfg!(target_os = "linux") {
@@ -265,6 +295,10 @@ impl Target {
         if self.id == "systemDefault" {
             value["hidden"] = true.into();
         }
+        if cfg!(windows) && self.id == "fileManager" {
+            value["label"] = "File Explorer".into();
+            value["icon"] = "/apps/file-explorer.png".into();
+        }
         if cfg!(target_os = "linux") && self.id == "fileManager" {
             value["label"] = "File Manager".into();
             value["icon"] = "/apps/file-explorer.png".into();
@@ -274,6 +308,32 @@ impl Target {
 }
 
 impl LocalHost {
+    pub(crate) fn lite_file_targets() -> Vec<(&'static str, &'static str)> {
+        let mut out = vec![("systemDefault", "Default app")];
+        #[cfg(windows)]
+        for id in [
+            "fileManager",
+            "notepad",
+            "vscode",
+            "cursor",
+            "kiro",
+            "antigravity",
+        ] {
+            if let Some(t) = TARGETS.iter().find(|t| t.id == id)
+                && windows_command(id).is_some()
+            {
+                out.push((
+                    t.id,
+                    if id == "fileManager" {
+                        "File Explorer"
+                    } else {
+                        t.label
+                    },
+                ));
+            }
+        }
+        out
+    }
     pub(super) fn open_in_targets(&self, params: &Value) -> Result<Value> {
         let query = Query::deserialize(params).context("invalid open-in target query")?;
         let settings = self
@@ -308,6 +368,8 @@ impl LocalHost {
             }
         }
         let available_set: HashSet<_> = available.iter().map(String::as_str).collect();
+        #[cfg(windows)]
+        let configured = configured.or_else(|| (!deferred).then(|| "systemDefault".to_owned()));
         let preferred = if deferred {
             configured
         } else {
@@ -505,6 +567,146 @@ fn native_path(path: &str) -> bool {
         .any(|known| extension.eq_ignore_ascii_case(known))
 }
 
+#[cfg(windows)]
+fn windows_command(id: &str) -> Option<PathBuf> {
+    // Search known install locations, never the project working directory.
+    let windows = std::env::var_os("SystemRoot").map(PathBuf::from)?;
+    let relative = match id {
+        "fileManager" => return Some(windows.join("explorer.exe")).filter(|p| p.is_file()),
+        "notepad" => return Some(windows.join("System32/notepad.exe")).filter(|p| p.is_file()),
+        "vscode" => "Microsoft VS Code/Code.exe",
+        "kiro" => "Kiro/Kiro.exe",
+        "cursor" => "cursor/Cursor.exe",
+        "antigravity" => "Antigravity IDE/Antigravity IDE.exe",
+        _ => return None,
+    };
+    [
+        std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs")),
+        std::env::var_os("ProgramFiles").map(PathBuf::from),
+        std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|p| p.join(relative))
+    .find(|p| p.is_absolute() && p.is_file())
+}
+
+#[cfg(windows)]
+fn windows_path(raw: &str) -> String {
+    // Canonicalized Win32 paths have an extended prefix which Explorer does not handle.
+    if let Some(share) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    raw.strip_prefix(r"\\?\").unwrap_or(raw).to_owned()
+}
+
+#[cfg(windows)]
+fn windows_open(launch: Launch<'_>) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let path = windows_path(launch.path);
+    ensure!(
+        launch.app_path.is_none(),
+        "A Windows app must be selected by its target id"
+    );
+    if launch.target == "systemDefault" {
+        let ext = Path::new(&path)
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !is_web_url(&path)
+            && matches!(
+                ext.as_str(),
+                "exe"
+                    | "bat"
+                    | "cmd"
+                    | "ps1"
+                    | "scr"
+                    | "msi"
+                    | "com"
+                    | "pif"
+                    | "lnk"
+                    | "vbs"
+                    | "js"
+                    | "jse"
+                    | "wsf"
+                    | "hta"
+                    | "url"
+                    | "reg"
+                    | "cpl"
+            )
+        {
+            // Never run a project script/binary because the user clicked a source reference.
+            let editor = windows_command("notepad").context("Notepad unavailable")?;
+            return windows_open(Launch {
+                target: "notepad",
+                command: &editor,
+                ..launch
+            });
+        }
+        let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: file is terminated and remains live until ShellExecuteW returns.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        } as isize;
+        ensure!(result > 32, "Windows could not open this file ({result})");
+        return Ok(());
+    }
+    let mut command = Command::new(launch.command);
+    if launch.target == "fileManager" && Path::new(&path).is_file() {
+        command.arg("/select,").arg(&path);
+    } else if matches!(launch.target, "vscode" | "cursor" | "kiro" | "antigravity")
+        && launch.location.is_some()
+    {
+        command
+            .arg("--goto")
+            .arg(windows_path(&location_path(launch)));
+    } else {
+        command.arg(path);
+    }
+    command
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("start Windows file target")?;
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_target_catalog_and_saved_defaults() -> Result<()> {
+    let mut settings = crate::host_settings::Settings::default();
+    settings.write(
+        "open-in-target-preferences",
+        json!({"global":"fileManager","perPath":{"C:/work":"notepad"}}),
+    )?;
+    let host = LocalHost::new(std::env::temp_dir()).with_settings(Some(settings));
+    let catalog = host.open_in_targets(&json!({}))?;
+    assert_eq!(catalog["preferredTarget"], "fileManager");
+    assert_eq!(
+        host.open_in_targets(&json!({"cwd":"C:/work"}))?["preferredTarget"],
+        "notepad"
+    );
+    assert_eq!(
+        windows_path(r"\\?\C:\work folder\a.txt"),
+        r"C:\work folder\a.txt"
+    );
+    assert_eq!(windows_path(r"\\?\UNC\server\share\a"), r"\\server\share\a");
+    assert!(windows_command("not-an-app").is_none());
+    Ok(())
+}
+
 struct Discovery {
     home: PathBuf,
     paths: Vec<PathBuf>,
@@ -621,6 +823,10 @@ impl Discovery {
     }
 
     fn command(&self, id: &str) -> Option<PathBuf> {
+        #[cfg(windows)]
+        if id != "systemDefault" {
+            return windows_command(id);
+        }
         if id == "systemDefault" {
             return Some("system-default".into());
         }
@@ -1408,6 +1614,9 @@ impl LocalHost {
             saved_preference(self.settings.as_ref(), request.cwd.as_deref(), &custom)
                 .and_then(|id| resolve(&id).map(|command| (id, command)))
                 .or_else(|| {
+                    cfg!(windows).then(|| ("systemDefault".to_owned(), self.opener.clone()))
+                })
+                .or_else(|| {
                     TARGETS
                         .iter()
                         .filter(|target| target.supported())
@@ -1438,7 +1647,10 @@ impl LocalHost {
                     target = "fileManager".into();
                     command = found;
                 }
-            } else if !cfg!(target_os = "macos") && native_path(path_text) {
+            } else if !cfg!(target_os = "macos")
+                && native_path(path_text)
+                && !(cfg!(windows) && target == "fileManager")
+            {
                 target = "systemDefault".into();
                 command = self.opener.clone();
             }
@@ -1490,6 +1702,10 @@ impl LocalHost {
             .iter()
             .find(|target| target.id == launch.target && target.supported())
             .context("unknown open target")?;
+        #[cfg(windows)]
+        if matches!(target.kind, "editor" | "systemDefault" | "fileManager") {
+            return windows_open(launch);
+        }
         if target.kind == "systemDefault" {
             return self.launch_default(launch, discovery);
         }

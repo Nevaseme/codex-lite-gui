@@ -579,7 +579,7 @@ pub(crate) fn primary_or_open(cx: &mut App) -> Result<WindowHandle<Root>> {
 }
 
 pub(crate) fn connect(cwd: &Path) -> Result<(Bridge, Receiver<Event>)> {
-    if let Some(mut command) = bridge::acp_command() {
+    if let Some(mut command) = bridge::try_acp_command()? {
         command.current_dir(cwd);
         Bridge::spawn_acp(command)
     } else {
@@ -623,7 +623,15 @@ fn open_primary_with_presentation(
         } else if qa::measuring_history() {
             "Codex Lite GUI  [メモリ測定中・保存済みの会話を表示しています]"
         } else if cfg!(windows) {
-            "Codex Lite GUI"
+            if std::env::var_os("CODEX_GPUI_ACP").is_some() {
+                if std::env::var("CODEX_LITE_AGENT").as_deref() == Ok("antigravity") {
+                    "Codex Lite GUI · Antigravity"
+                } else {
+                    "Codex Lite GUI · ACP"
+                }
+            } else {
+                "Codex Lite GUI"
+            }
         } else {
             "Codex"
         },
@@ -706,7 +714,7 @@ fn remember_bounds(window: &Window, cx: &mut App) {
     }
 }
 
-actions!(windows, [OpenThreadWindow, NewWindow]);
+actions!(windows, [OpenThreadWindow, NewWindow, OpenAntigravity]);
 
 pub(crate) fn bind_root(window: &mut Window, cx: &mut Context<Root>) {
     cx.observe_window_activation(window, |root, window, cx| {
@@ -726,6 +734,37 @@ pub(crate) fn actions(root: Div, cx: &mut Context<Root>) -> Div {
                     .description(format!("{error:#}")),
                 cx,
             );
+        }
+    }))
+    .on_action(cx.listener(|_, _: &OpenAntigravity, _, cx| {
+        #[cfg(windows)]
+        {
+            let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            });
+            cx.spawn(async move |this, cx| {
+                let error = match paths.await {
+                    Ok(Ok(Some(paths))) => match paths.first() {
+                        Some(dir) => crate::windows_lite::open_antigravity(dir).err(),
+                        None => None,
+                    },
+                    Ok(Ok(None)) | Err(_) => None,
+                    Ok(Err(error)) => Some(error.into()),
+                };
+                if let Some(error) = error {
+                    let _ = this.update(cx, |root, cx| {
+                        root.toast(
+                            ui::toast::Toast::danger("Antigravity を開けませんでした")
+                                .description(format!("{error:#}")),
+                            cx,
+                        );
+                    });
+                }
+            })
+            .detach();
         }
     }))
     .on_action(cx.listener(|this, _: &OpenThreadWindow, _, cx| {

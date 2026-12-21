@@ -552,7 +552,7 @@ impl Composer {
                 // The 1 px trigger border leaves a 4 px visible gap with this content-edge offset.
                 .side_offset(px(5.)),
             )
-            .when(!self.chat, |d| {
+            .when(!self.chat && !self.bridge.as_ref().is_some_and(|b| b.is_acp()), |d| {
                 d.child(
                     div()
                         .id("permissions-slot")

@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile")][string]$Navigation="",[string]$MetricFile)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed")][string]$Navigation="",[string]$MetricFile)
 $ErrorActionPreference='Stop'
 if (Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue) {throw 'Lite already open'}
 $agent=(Get-Item -LiteralPath "$Build/codex-session.exe").FullName
@@ -33,9 +33,11 @@ $env:APPDATA="$root/app"
 $env:CODEX_HOME="$root/home"
 $env:CODEX_GPUI_CWD=$root.FullName
 $env:CODEX_LITE_TRACE_METHODS='1'
+if($Navigation -eq 'Controls'){$env:LITE_PERMISSION_PROBE=Join-Path $root 'permission'}
+if($Navigation -eq 'Speed'){$env:LITE_SPEED_PROBE=Join-Path $root 'speed'}
 $d=New-Item -ItemType Directory -Path "$env:APPDATA/codex-gpui"
 [void](New-Item -ItemType Directory -Path $env:CODEX_HOME)
-@{'lite-close'='backend'}|ConvertTo-Json|Set-Content -LiteralPath "$d/host-settings.json" -Encoding utf8NoBOM
+@{'lite-close'='backend';'open-in-target-preferences'=@{perPath=@{'C:/QA folder'='notepad'}}}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath "$d/host-settings.json" -Encoding utf8NoBOM
 @{width=1250;height=840;theme='dark'}|ConvertTo-Json|Set-Content -LiteralPath "$d/state.json" -Encoding utf8NoBOM
 $projects=@{}
 foreach ($key in 'Alpha','Beta','Gamma') {
@@ -172,6 +174,110 @@ try{
     }
     if ($Navigation) {
         switch ($Navigation) {
+            Speed {
+                Invoke-TestClick '^(設定を開く|Open settings)$'
+                $marker=Get-TestRect '^(一般|General)$'
+                $cursor=Get-TestRect '^既定の権限：|^Default permissions:'
+                $x=[int]$cursor.X
+                $y=[int]$marker.Y
+                Send-TestMouse 0x200 0 $x $y
+                $pattern='^(速度：標準|Speed: Standard)$'
+                for($i=0;$i -lt 24;$i++){
+                    $speed=Get-TestRect $pattern
+                    if($speed.Y -lt ($y+85)){break}
+                    if($ui.HasExited -or [WindowSmoke]::Find($ui.Id) -ne $hwnd -or
+                        ![WindowSmoke]::PostMessage($hwnd,0x20A,(-120 -shl 16),(($y -shl 16) -bor $x))){throw 'Wheel message failed'}
+                    Start-Sleep -Milliseconds 180
+                }
+                if([Math]::Abs($speed.Y-$y) -gt 230){throw 'Speed out of range'}
+                function Confirm-Speed([string]$expected,[string]$label){
+                    for($i=0;$i -lt 30;$i++){
+                        if((Test-Path $env:LITE_SPEED_PROBE) -and (Get-Content $env:LITE_SPEED_PROBE -Raw) -eq $expected){
+                            $null=Get-TestRect $label
+                            Write-Host "Speed request and UI verified $expected"
+                            return
+                        }
+                        Start-Sleep -Milliseconds 120
+                    }
+                    throw "Speed not recorded $expected"
+                }
+                Invoke-TestClick $pattern
+                Invoke-TestClick '^(高速|Fast)$'
+                Confirm-Speed 'rejected' $pattern
+                Invoke-TestClick $pattern
+                Invoke-TestClick '^(高速|Fast)$'
+                Confirm-Speed 'fast' '^(速度：高速|Speed: Fast)$'
+                Invoke-TestClick '^(速度：高速|Speed: Fast)$'
+                Invoke-TestClick '^(標準|Standard)$'
+                Confirm-Speed 'standard' $pattern
+            }
+            Controls {
+                Invoke-TestClick '^(設定を開く|Open settings)$'
+                $null=Get-TestRect '^(一般|General)$'
+                $prefs=Join-Path $d 'host-settings.json'
+                function Assert-Pref($key,$want){
+                    for($i=0;$i -lt 20;$i++){
+                        $current=Get-Content -LiteralPath $prefs -Raw|ConvertFrom-Json -AsHashtable
+                        if($current[$key] -ceq $want){return}
+                        Start-Sleep -Milliseconds 100
+                    }
+                    throw "Not saved: $key expected $want"
+                }
+                if($env:LITE_INSPECT_CONTROLS){
+                    Get-TestElements|Where-Object {!$_.Current.IsOffscreen} |Select-Object -First 82 |ForEach-Object {Write-Host $_.Current.ControlType.ProgrammaticName $_.Current.Name.Substring(0,[Math]::Min(30,$_.Current.Name.Length)) $_.Current.BoundingRectangle}
+                }
+                Invoke-TestClick '^トレイ常駐$'
+                Assert-Pref 'lite-close' 'tray'
+                Invoke-TestClick '^バックエンドのみ$'
+                Assert-Pref 'lite-close' 'backend'
+                Write-Host 'Close mode saved twice'
+                Invoke-TestClick '^既定の権限：|^Default permissions:'
+                Invoke-TestClick '^(読み取り専用|Read only)$'
+                Assert-Pref 'lite-default-permission' 'read'
+                Invoke-TestClick '^ファイルを開く既定のアプリ：|^Default file open destination:'
+                Invoke-TestClick '^(エクスプローラー|File Explorer)$'
+                $saved=Get-Content -LiteralPath $prefs -Raw|ConvertFrom-Json -AsHashtable
+                if($saved['open-in-target-preferences']['global'] -ne 'fileManager'){throw 'Open preference was not saved'}
+                if($saved['open-in-target-preferences']['perPath']['C:/QA folder'] -ne 'notepad'){throw 'Per-folder value was lost'}
+                Invoke-TestClick '^初回のみ$'
+                Assert-Pref 'lite-office-confirm' 'first'
+                Invoke-TestClick '^毎回確認$'
+                Assert-Pref 'lite-office-confirm' 'always'
+                Invoke-TestClick '^(外観|Appearance)$'
+                Invoke-TestClick '^Light$'
+                if((Get-Content -LiteralPath "$d/state.json" -Raw|ConvertFrom-Json).theme -ne 'light'){throw 'Appearance not changed'}
+                Invoke-TestClick '^Dark$'
+                if((Get-Content -LiteralPath "$d/state.json" -Raw|ConvertFrom-Json).theme -ne 'dark'){throw 'Appearance not restored'}
+                Write-Host 'Appearance switched twice, per-folder preference preserved'
+                Invoke-TestClick '^(構成|Configuration)$'
+                $null=Get-TestRect '^Open config.toml$'
+                Invoke-TestClick '^(一般|General)$'
+                Close-LayoutWindow
+                $cycle++
+                Open-LayoutWindow
+                Invoke-TestClick '^(設定を開く|Open settings)$'
+                $null=Get-TestRect '^(既定の権限：読み取り専用|Default permissions: Read only)$'
+                $null=Get-TestRect '^(ファイルを開く既定のアプリ：エクスプローラー|Default file open destination: File Explorer)$'
+                Write-Host 'Both preferences saved and restored'
+                Close-LayoutWindow
+                $cycle++
+                Open-LayoutWindow
+                $null=Get-TestRect '^QA-Alpha$'
+                function Send-HomeKey($kind,$code,$arg) {
+                    if($ui.HasExited -or [WindowSmoke]::Find($ui.Id) -ne $hwnd -or ![WindowSmoke]::PostMessage($hwnd,$kind,$code,$arg)){
+                        throw 'Test window changed'
+                    }
+                }
+                foreach($ch in 'QA_READ_ONLY'.ToCharArray()){Send-HomeKey 0x102 ([int]$ch) 1}
+                Start-Sleep -Milliseconds 500
+                Invoke-TestClick '^(Send|送信)$'
+                for($i=0;$i -lt 30 -and !(Test-Path "$root/permission.turn");$i++){Start-Sleep -Milliseconds 200}
+                if(!(Test-Path "$root/permission.thread") -or !(Test-Path "$root/permission.turn")){
+                    throw 'Expected both thread/start and turn/start with :read-only'
+                }
+                Write-Host 'New conversation and first turn both sent :read-only'
+
+            }
             Chat {
                 Invoke-TestClick '^Switch mode, current mode: Codex$'
                 Invoke-TestClick '^ChatGPT$'

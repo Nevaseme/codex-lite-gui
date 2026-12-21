@@ -570,6 +570,17 @@ fn section_title(section: &str) -> &'static str {
     }
 }
 
+pub(super) fn edit_popout(window: &mut Window, cx: &mut App) -> AnyElement {
+    let page = window.use_keyed_state("keyboard-shortcuts-settings", cx, KeyboardPage::new);
+    page.update(cx, |page, cx| {
+        page.search_by_key = false;
+        page.search
+            .update(cx, |search, cx| search.set_text("Popout Window hotkey", cx));
+        page.activate(Control::Edit("hotkeyWindow", 0), false, window, cx);
+    });
+    page.into_any_element()
+}
+
 pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     window
         .use_keyed_state("keyboard-shortcuts-settings", cx, |window, cx| {

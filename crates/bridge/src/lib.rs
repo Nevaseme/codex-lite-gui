@@ -313,14 +313,41 @@ pub fn setup_computer_use() -> Result<()> {
     Ok(())
 }
 
-/// `$CODEX_GPUI_ACP` split on whitespace (`omp acp`): an ACP agent to run instead of
-/// `codex app-server`, with [`Bridge::spawn_acp`].
+/// Legacy ACP command for callers which do not report configuration errors.
 pub fn acp_command() -> Option<Command> {
-    let line = std::env::var("CODEX_GPUI_ACP").ok()?;
-    let mut words = line.split_whitespace();
-    let mut cmd = Command::new(words.next()?);
-    cmd.args(words);
-    Some(cmd)
+    try_acp_command().ok().flatten()
+}
+
+/// JSON argv keeps spaced Windows paths intact and never goes through a shell.
+/// A malformed explicit choice must not fall through to the Codex backend.
+pub fn try_acp_command() -> Result<Option<Command>> {
+    let Some(line) = std::env::var_os("CODEX_GPUI_ACP") else {
+        return Ok(None);
+    };
+    parse_acp(line.to_str().context("Invalid ACP command encoding")?).map(Some)
+}
+
+fn parse_acp(line: &str) -> Result<Command> {
+    let args: Vec<String> = if line.trim_start().starts_with('[') {
+        serde_json::from_str(line)
+            .context("Expected ACP executable and arguments as a JSON array")?
+    } else {
+        line.split_whitespace().map(str::to_owned).collect()
+    };
+    let (exe, args) = args
+        .split_first()
+        .filter(|(s, _)| !s.trim().is_empty())
+        .context("No ACP executable selected")?;
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .env_remove("CODEX_GPUI_ACP")
+        .env_remove("CODEX_LITE_AGENT");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    Ok(cmd)
 }
 
 impl Bridge {
@@ -777,4 +804,15 @@ mod event_tests {
         server.join().unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn structured_acp_keeps_a_spaced_windows_executable_and_separate_arguments() {
+    let cmd = parse_acp(r#"["C:/Program Files/Google/agy.exe","acp","a b"]"#).unwrap();
+    assert_eq!(cmd.get_program(), "C:/Program Files/Google/agy.exe");
+    assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["acp", "a b"]);
+    assert!(parse_acp("[]").is_err());
+    assert!(parse_acp("[not valid").is_err());
+    assert_eq!(parse_acp("agy acp").unwrap().get_program(), "agy");
 }

@@ -44,6 +44,11 @@ pub(super) fn attach(root: Div, thread: bool) -> Div {
                     Box::new(ui::screens::new_project::NewProject),
                 ),
                 ("フォルダーを開く…", "Open folder…", Box::new(OpenFolder)),
+                (
+                    "Antigravity でフォルダーを開く…",
+                    "Open folder in Antigravity…",
+                    Box::new(crate::windows::OpenAntigravity),
+                ),
                 ("設定…", "Settings…", Box::new(OpenSettings)),
                 ("ウィンドウを閉じる", "Close window", Box::new(CloseWindow)),
             ],

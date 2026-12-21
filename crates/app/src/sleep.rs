@@ -13,31 +13,56 @@ static STATE: Mutex<(Vec<WindowId>, Option<Child>)> = Mutex::new((Vec::new(), No
 /// while any window wants it, and released with the last one.
 pub(crate) fn set(owner: WindowId, wanted: bool) {
     let Ok(mut state) = STATE.lock() else { return };
+    #[cfg(windows)]
+    let was_active = !state.0.is_empty();
     state.0.retain(|id| *id != owner);
     if wanted {
         state.0.push(owner);
     }
-    if state
-        .1
-        .as_mut()
-        .is_some_and(|child| child.try_wait().ok().flatten().is_some())
+    #[cfg(windows)]
     {
-        state.1 = None;
-    }
-    if state.0.is_empty() {
-        if let Some(mut child) = state.1.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        // GPUI creates, updates and drops Root on the same UI thread. Only the
+        // first request and the last release need an OS call. Let the display sleep.
+        let active = !state.0.is_empty();
+        if active != was_active {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn SetThreadExecutionState(flags: u32) -> u32;
+            }
+            const CONTINUOUS: u32 = 0x80000000;
+            const SYSTEM_REQUIRED: u32 = 1;
+            let flags = CONTINUOUS | if active { SYSTEM_REQUIRED } else { 0 };
+            // SAFETY: the function accepts an execution state mask and no pointers.
+            if unsafe { SetThreadExecutionState(flags) } == 0 {
+                eprintln!("Lite: Windows could not change the power request");
+            }
         }
-    } else if state.1.is_none() {
-        match assertion() {
-            Ok(child) => state.1 = Some(child),
-            Err(error) => eprintln!("codex-gpui: cannot prevent sleep: {error:#}"),
+    }
+    #[cfg(not(windows))]
+    {
+        if state
+            .1
+            .as_mut()
+            .is_some_and(|child| child.try_wait().ok().flatten().is_some())
+        {
+            state.1 = None;
+        }
+        if state.0.is_empty() {
+            if let Some(mut child) = state.1.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        } else if state.1.is_none() {
+            match assertion() {
+                Ok(child) => state.1 = Some(child),
+                Err(error) => eprintln!("codex-gpui: cannot prevent sleep: {error:#}"),
+            }
         }
     }
 }
 
 /// A child that holds the assertion and exits by itself when this process dies.
+#[cfg(not(windows))]
 fn assertion() -> std::io::Result<Child> {
     let pid = std::process::id().to_string();
     #[cfg(target_os = "macos")]

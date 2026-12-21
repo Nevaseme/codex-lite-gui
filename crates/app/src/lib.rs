@@ -1457,7 +1457,11 @@ impl Root {
                 let model = Model {
                     id: String::new(),
                     model: String::new(),
-                    display_name: "Agent model".into(),
+                    display_name: if std::env::var("CODEX_LITE_AGENT").as_deref() == Ok("antigravity") {
+                        "Antigravity".into()
+                    } else {
+                        "Agent model".into()
+                    },
                     description: "Set on the agent's command line".into(),
                     hidden: false,
                     default_reasoning_effort: String::new(),
@@ -1602,6 +1606,16 @@ impl Root {
                 }
                 this.config = config.config;
                 this.permission_profiles = profiles;
+                this.sync_new_chat_permission(cx);
+                if let Some(page) = this.settings_page.clone() {
+                    page.update(cx, |page, cx| {
+                        page.configure_defaults(
+                            &this.permission_profiles,
+                            host::LocalHost::lite_file_targets(),
+                            cx,
+                        )
+                    });
+                }
                 this.refresh_config_globals(cx);
                 this.config["host"]["confirm-before-close"] =
                     serde_json::to_value(this.state.confirm_before_close)
@@ -1620,7 +1634,9 @@ impl Root {
                 connections::startup(this, cx);
                 chronicle::reconcile_on_launch(this, cx);
                 #[cfg(target_os = "windows")]
-                this.check_windows_sandbox_readiness(cx);
+                if !acp {
+                    this.check_windows_sandbox_readiness(cx);
+                }
                 this.select_route(cx);
                 this.sync(window, cx);
                 this.maybe_onboard(window, cx);
@@ -1640,10 +1656,11 @@ impl Root {
                     }).detach();
                 }
                 if bridge.is_acp() {
-                    let note = format!(
-                        "{} over ACP: only chats, streaming, Stop and approvals work",
-                        server.user_agent
-                    );
+                    let note = if ui::ja::enabled() {
+                        format!("{} に接続しました。権限は接続先が管理します。", server.user_agent)
+                    } else {
+                        format!("Connected to {}. The agent manages permissions.", server.user_agent)
+                    };
                     this.toast(Toast::info(note), cx);
                 }
                 if let Some((index, message)) = announcement {
@@ -4172,6 +4189,13 @@ impl Root {
         {
             thread.update(cx, |view, cx| view.set_widget_in_panel(key, true, cx));
         }
+        if self.tabs.is_empty()
+            && cx.try_global::<host_settings::Settings>().is_some_and(|s| {
+                s.read_all().get("default-workspace-full-view") == Some(&Value::Bool(true))
+            })
+        {
+            self.workspace_layout = WorkspaceLayout::Full;
+        }
         if !self.tabs.contains(&side) {
             self.tabs.push(side);
         }
@@ -6001,7 +6025,9 @@ impl Root {
         }
         self.thread_composer
             .update(cx, |composer, cx| composer.set_goal(None, cx));
-        self.goal_command(&ui::composer::SlashCommand::RefreshGoal, window, cx);
+        if !self.bridge.is_acp() {
+            self.goal_command(&ui::composer::SlashCommand::RefreshGoal, window, cx);
+        }
     }
 
     /// A thread composer, the open chat's or a side chat's (`side`): `turn/start` on its
@@ -6284,6 +6310,9 @@ impl Root {
     /// chat's when no queue action runs.
     fn list_queue(&mut self, id: String, cx: &mut Context<Self>) {
         self.refresh_failed_queued(&id, cx);
+        if self.bridge.is_acp() {
+            return;
+        }
         if let Some(Some(key)) = self.owner(&id, cx)
             && let Some((_, composer)) = self.conversation(Some(key))
         {
@@ -8186,7 +8215,26 @@ impl Root {
         }
     }
 
-    /// Window preferences keep their state storage; other host settings use the desktop service.
+    /// Only change the draft on Home. A running conversation owns its permissions.
+    fn sync_new_chat_permission(&self, cx: &mut Context<Self>) {
+        if self.bridge.is_acp() || self.host_id != "local" {
+            return;
+        }
+        let key = cx
+            .try_global::<host_settings::Settings>()
+            .and_then(|s| s.read_all().get("lite-default-permission").cloned());
+        let mode = ui::composer::lite_default_permission(
+            &self.permission_profiles,
+            &self.config,
+            key.as_ref().and_then(Value::as_str).unwrap_or("config"),
+        );
+        self.home
+            .read(cx)
+            .composer
+            .clone()
+            .update(cx, |c, cx| c.set_new_chat_permission(mode, cx));
+    }
+
     fn write_setting(&mut self, e: &SettingChanged, cx: &mut Context<Self>) {
         if e.path == settings::THEME {
             return;
@@ -8245,6 +8293,15 @@ impl Root {
                 self.toast(Toast::danger(message), cx);
             } else {
                 self.sync_terminal(cx);
+                if key == "lite-default-permission" {
+                    self.sync_new_chat_permission(cx);
+                }
+                if key == "ambient-suggestions-enabled" {
+                    self.load_task_suggestions(cx);
+                }
+                if key == "show-educational-tips" {
+                    self.refresh_home_banner(cx);
+                }
                 if key == context_status::SETTING {
                     self.sync_context_usage(cx);
                 }
@@ -8375,11 +8432,20 @@ impl Root {
             }
             _ => "Couldn't save your changes. Try again",
         };
+        let setting = params["keyPath"]
+            .as_str()
+            .map(|path| (path.to_owned(), params["value"].clone()));
         let locale_changed = params["keyPath"] == "desktop.localeOverride";
         let queue_mode = params["keyPath"] == "desktop.followUpQueueMode";
         let task = cx.spawn(async move |this, cx| -> Result<()> {
             if let Err(error) = bridge.request::<_, Value>(method, params).await {
                 this.update(cx, |this, cx| {
+                    if let (Some((path, attempted)), Some(page)) = (&setting, &this.settings_page) {
+                        let previous = path.split('.').fold(&this.config, |v, k| &v[k]).clone();
+                        page.update(cx, |p, cx| {
+                            p.revert_if_current(path, attempted, previous, cx)
+                        });
+                    }
                     if queue_mode {
                         let queue = this.config["desktop"]["followUpQueueMode"] == "queue";
                         for composer in this.thread_composers() {
@@ -8393,8 +8459,24 @@ impl Root {
             this.update(cx, |this, cx| {
                 apply(&mut this.config);
                 this.refresh_config_globals(cx);
+                if setting
+                    .as_ref()
+                    .is_some_and(|(key, _)| key == "service_tier")
+                {
+                    let speed = match this.config["service_tier"].as_str() {
+                        Some("priority" | "fast") => 1,
+                        Some("ultrafast") => 2,
+                        _ => 0,
+                    };
+                    this.home
+                        .read(cx)
+                        .composer
+                        .clone()
+                        .update(cx, |c, cx| c.set_speed(speed, cx));
+                }
                 if locale_changed {
                     this.refresh_native_menu_locale(cx);
+                    cx.refresh_windows();
                 }
             })
         });
@@ -10822,5 +10904,31 @@ mod commit_repository_tests {
                 .unwrap()
                 .has_remote
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn lite_permission_reaches_the_first_turn_without_full_access() {
+    let profiles =
+        json!({"data":[{"id":":read-only","allowed":true},{"id":":workspace","allowed":true}]});
+    for (id, expected) in [
+        ("read", ":read-only"),
+        ("ask", ":workspace"),
+        ("review", ":workspace"),
+    ] {
+        let mut params = json!({});
+        apply_permissions(
+            &mut params,
+            &ui::composer::lite_default_permission(&profiles, &json!({}), id),
+        );
+        assert_eq!(params["permissions"], expected);
+        assert_ne!(params["approvalPolicy"], "never");
+        if id == "ask" {
+            assert_eq!(params["approvalsReviewer"], "user");
+        }
+        if id == "review" {
+            assert_eq!(params["approvalsReviewer"], "guardian_subagent");
+        }
     }
 }

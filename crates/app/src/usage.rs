@@ -184,7 +184,8 @@ fn home_banner(
     if reset {
         Some(ui::screens::home::HomeBanner::RateLimitReset)
     } else {
-        subagents.then_some(ui::screens::home::HomeBanner::Subagents)
+        (subagents && settings.get("show-educational-tips") != Some(&Value::Bool(false)))
+            .then_some(ui::screens::home::HomeBanner::Subagents)
     }
 }
 

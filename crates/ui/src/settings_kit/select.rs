@@ -18,6 +18,7 @@ pub struct Selected(pub SharedString);
 type Icons = fn(&str, &Theme, f32) -> Option<gpui::AnyElement>;
 
 pub struct Select {
+    setting: Option<&'static str>,
     value: SharedString,
     choices: Vec<Choice>,
     trigger: FocusHandle,
@@ -75,6 +76,7 @@ impl Select {
             .detach();
         }
         Self {
+            setting: None,
             value: value.into(),
             items: choices.iter().map(|_| cx.focus_handle()).collect(),
             search_labels: choices
@@ -113,6 +115,11 @@ impl Select {
 
     pub fn with_details(mut self, details: &'static [(&'static str, &'static str)]) -> Self {
         self.details = details.iter().copied().collect();
+        self
+    }
+
+    pub fn for_setting(mut self, name: &'static str) -> Self {
+        self.setting = Some(name);
         self
     }
 
@@ -589,6 +596,11 @@ impl Render for Select {
             .find(|choice| choice.value == self.value)
             .map(|choice| choice.label.clone())
             .unwrap_or_else(|| self.value.clone());
+        let accessible = match self.setting {
+            Some(name) if crate::ja::enabled() => format!("{}：{label}", crate::ja::tr(name)),
+            Some(name) => format!("{name}: {label}"),
+            None => label.to_string(),
+        };
         let leading = self.icons.and_then(|icon| icon(&self.value, &t, 20.));
         let control = crate::screens::settings::select_with(
             label,
@@ -601,6 +613,7 @@ impl Render for Select {
         )
         .id("settings-select-trigger")
         .role(gpui::Role::ComboBox)
+        .aria_label(accessible)
         .aria_expanded(self.open)
         .aria_disabled(self.disabled)
         .track_focus(&self.trigger)

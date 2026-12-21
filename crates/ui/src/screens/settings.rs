@@ -508,6 +508,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         "Integrations",
         &[
             ("Plugins", "settings-plugins"),
+            ("MCP servers", "settings-plugins"),
             ("File type handlers", "context-file-default"),
             ("Passwords", "settings-passwords"),
             ("Computer use", "settings-computer-use"),
@@ -563,6 +564,9 @@ pub struct SettingsPage {
     cloud: Option<Entity<super::cloud::CloudPage>>,
     /// Every effort a listed `model/list` model supports, in catalog order.
     catalog_efforts: Vec<String>,
+    edit_popout: Cell<bool>,
+    permission_profiles: Value,
+    file_targets: Vec<(&'static str, &'static str)>,
     /// The selected host's `config/read` with `includeLayers` (`origins`, `layers`).
     config_layers: Value,
     /// The `Filter settings by host` choices, `(host id, label)`, the window's host first;
@@ -610,9 +614,37 @@ impl SettingsPage {
             toaster: None,
             cloud: None,
             catalog_efforts: Vec::new(),
+            edit_popout: Cell::new(false),
+            permission_profiles: Value::Null,
+            file_targets: vec![("systemDefault", "Default app")],
             config_layers: Value::Null,
             hosts: Vec::new(),
             config_host: SharedString::default(),
+        }
+    }
+
+    pub fn configure_defaults(
+        &mut self,
+        profiles: &Value,
+        targets: Vec<(&'static str, &'static str)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.permission_profiles = profiles.clone();
+        self.file_targets = targets;
+        cx.notify();
+    }
+
+    /// A rejected write must not leave a successful-looking selection on screen.
+    pub fn revert_if_current(
+        &mut self,
+        path: &str,
+        attempted: &Value,
+        prior: Value,
+        cx: &mut Context<Self>,
+    ) {
+        if self.get(path) == attempted {
+            *path.split('.').fold(&mut self.values, |v, k| &mut v[k]) = prior;
+            cx.notify();
         }
     }
 
@@ -1462,6 +1494,27 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Do not accept writes for features which have no Windows renderer.
+        if cfg!(windows)
+            && matches!(
+                key,
+                "session.messagePredictions"
+                    | "desktop.composerPlainTextMode"
+                    | "desktop.pagesSmartPunctuationEnabled"
+                    | "desktop.pagesFullWidth"
+                    | "host.toys-confetti-enabled"
+                    | "host.toys-audio-visualizer-enabled"
+            )
+        {
+            return text(
+                crate::ja::tr("Unavailable in Lite on Windows"),
+                12.,
+                18.,
+                430.,
+                t.text_tertiary,
+            )
+            .into_any_element();
+        }
         // A string setting shown as a switch: its (on, off) values.
         let strings = match key {
             "host.git-review-mode" => Some(("last-turn-only", "full")),
@@ -1474,7 +1527,16 @@ impl SettingsPane {
         };
         let focus = focus::handle(key, 0, window, cx);
         focus::ring(
-            switch(key, on, false, t).relative(),
+            switch(key, on, false, t)
+                .relative()
+                .role(gpui::Role::Switch)
+                .aria_label(key)
+                .aria_toggled(if on {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .cursor_pointer(),
             &focus,
             Theme::RADIUS_FULL,
             px(2.),
@@ -1518,7 +1580,8 @@ impl SettingsPane {
                 let control = div()
                     .id(label)
                     .role(gpui::Role::Button)
-                    .aria_label(label)
+                    .aria_label(crate::ja::tr(label))
+                    .cursor_pointer()
                     .h(px(24.))
                     .px(px(9.))
                     .flex()
@@ -1539,6 +1602,72 @@ impl SettingsPane {
                     }))
             }))
             .into_any_element()
+    }
+
+    fn preference(
+        &mut self,
+        key: &'static str,
+        name: &'static str,
+        value: String,
+        options: Vec<(&'static str, &'static str)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let page = self.page.clone();
+        let select = self.selects.entry(key).or_insert_with(|| {
+            let sel = cx.new(|cx| {
+                crate::settings_kit::Select::new(value.clone(), Vec::new(), None, cx)
+                    .for_setting(name)
+                    .with_width(250.)
+            });
+            cx.subscribe(
+                &sel,
+                move |_, _, choice: &crate::settings_kit::Selected, cx| {
+                    page.update(cx, |page, cx| {
+                        let selected: &str = choice.0.as_ref();
+                        let value = match key {
+                            "host.open-in-target-preferences" => {
+                                let mut prefs =
+                                    page.get(key).as_object().cloned().unwrap_or_default();
+                                prefs.insert("global".into(), json!(selected));
+                                Value::Object(prefs)
+                            }
+                            "service_tier" if selected == "standard" => Value::Null,
+                            _ => json!(selected),
+                        };
+                        page.set(key, value, cx);
+                    });
+                },
+            )
+            .detach();
+            sel
+        });
+        select.update(cx, |s, cx| {
+            // Permission profiles may arrive after the page is first rendered.
+            // Preserve keyboard focus when only the selection changed.
+            let unchanged = s
+                .choices()
+                .iter()
+                .map(|c| (&*c.value, &*c.label))
+                .eq(options
+                    .iter()
+                    .map(|&(key, label)| (key, crate::ja::tr(label))));
+            if !unchanged {
+                s.set_choices(
+                    options
+                        .into_iter()
+                        .map(|(value, label)| crate::settings_kit::Choice {
+                            value: value.into(),
+                            label: crate::ja::tr(label).into(),
+                            checked: false,
+                            disabled: false,
+                        })
+                        .collect(),
+                    cx,
+                );
+            }
+            s.set_value(value, cx);
+        });
+        select.clone().into_any_element()
     }
 
     fn general(
@@ -1587,12 +1716,42 @@ impl SettingsPane {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(button("Change", t.text_alpha_5, None, t))
+                    .child(
+                        button("Change", t.text_alpha_5, None, t)
+                            .id("projectless-change")
+                            .role(gpui::Role::Button)
+                            .aria_label(crate::ja::tr("Change"))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: None,
+                                });
+                                let page = this.page.downgrade();
+                                cx.spawn(async move |_, cx| {
+                                    if let Ok(Ok(Some(paths))) = paths.await
+                                        && let Some(path) =
+                                            paths.first().filter(|p| p.is_absolute())
+                                        && let Some(folder) = path.to_str()
+                                    {
+                                        let _ = page.update(cx, |p, cx| {
+                                            p.set(PROJECTLESS_ROOT, json!(folder), cx)
+                                        });
+                                    }
+                                })
+                                .detach();
+                            })),
+                    )
                     // `Reset` (ghost) only while a folder is configured.
                     .when(configured.is_some(), |d| {
                         d.child(
                             div()
                                 .id("projectless-reset")
+                                .role(gpui::Role::Button)
+                                .aria_label(crate::ja::tr("Reset"))
+                                .cursor_pointer()
                                 .h(px(28.))
                                 .px(px(9.))
                                 .flex()
@@ -1613,25 +1772,42 @@ impl SettingsPane {
                     }),
             )
             .into_any_element();
-        let hotkey = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(text(
-                crate::ja::tr("Off"),
-                13.,
-                18.571_428,
-                430.,
-                t.text_secondary,
-            ))
-            .child(
-                div()
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("pencil", 16., t.text_tertiary)),
-            )
+        let permission_options =
+            crate::composer::lite_permission_presets(&page.permission_profiles, &page.values);
+        let permission = page.choice("host.lite-default-permission", "config");
+        let permission = (if permission_options.iter().any(|(id, _)| *id == permission) {
+            permission
+        } else {
+            "config"
+        })
+        .to_owned();
+        let targets = page.file_targets.clone();
+        let target = page.get("host.open-in-target-preferences")["global"]
+            .as_str()
+            .filter(|id| targets.iter().any(|(key, _)| key == id))
+            .unwrap_or("systemDefault")
+            .to_owned();
+        let speed = match page.choice("service_tier", "standard") {
+            "fast" | "priority" => "priority",
+            "ultrafast" => "ultrafast",
+            _ => "standard",
+        };
+        let mut tiers = vec![("standard", "Standard"), ("priority", "Fast")];
+        if speed == "ultrafast" {
+            tiers.push(("ultrafast", "Ultra fast"));
+        }
+        let hotkey = button("Keyboard shortcuts", t.text_alpha_5, None, t)
+            .id("popout-shortcut-settings")
+            .role(gpui::Role::Button)
+            .aria_label(crate::ja::tr("Popout Window hotkey"))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.page.update(cx, |page, cx| {
+                    page.select_section("Keyboard shortcuts", cx);
+                    page.edit_popout
+                        .set(page.current_section() == "Keyboard shortcuts");
+                });
+            }))
             .into_any_element();
         let notifications = self.notifications(t, window, cx);
         let row = |title, description, control| settings_row(title, description, control, t);
@@ -1642,13 +1818,16 @@ impl SettingsPane {
                     row(
                         "Default permissions",
                         Some(
-                            "By default, ChatGPT can read and edit files in its workspace. It can ask for additional access when needed",
+                            if permission_options.len() < 2 {
+                                "The connected host has not provided alternative permission profiles."
+                            } else {
+                                "Choose permissions for new local Codex chats. Existing chats keep their permissions."
+                            },
                         ),
-                        // Default permissions are always shown.
-                        switch("default-permissions", true, true, t).into_any_element(),
+                        self.preference("host.lite-default-permission","Default permissions",permission,permission_options,cx),
                     ),
                     row(
-                        "Full access",
+                        "Show Full access in the composer",
                         Some(
                             "When ChatGPT runs with full access, it can edit any file on your computer and run commands with network, without your approval. This significantly increases the risk of data loss, leaks, or unexpected behavior. <a>Learn more</a> about elevated risks.",
                         ),
@@ -1666,16 +1845,9 @@ impl SettingsPane {
                     ),
                     row(
                         "Default file open destination",
-                        Some("Where files and folders open by default"),
-                        select(
-                            "Default app",
-                            430.,
-                            Some(default_app_icon(t)),
-                            false,
-                            false,
-                            t,
-                        )
-                        .into_any_element(),
+                        Some("Choose where to open local files. Folders open in File Explorer."),
+                        self.preference("host.open-in-target-preferences","Default file open destination",
+                            target, targets, cx),
                     ),
                     row(
                         "App language",
@@ -1744,7 +1916,7 @@ impl SettingsPane {
                     row(
                         "Bottom panel",
                         Some("Show the bottom panel control in the app header"),
-                        self.toggle("session.bottomPanel", true, t, window, cx),
+                        self.toggle("host.lite-bottom-panel", true, t, window, cx),
                     ),
                     row(
                         "Default terminal location",
@@ -1798,9 +1970,9 @@ impl SettingsPane {
                     row(
                         "Speed",
                         Some(
-                            "Choose how quickly ChatGPT runs across chats, subagents, and compaction",
+                            "Choose the speed for new Codex chats",
                         ),
-                        select("Standard", 430., None, false, false, t).into_any_element(),
+                        self.preference("service_tier","Speed",speed.to_owned(),tiers,cx),
                     ),
                     row(
                         "Homepage suggestions",
@@ -1939,7 +2111,9 @@ impl SettingsPane {
                     row(
                         "Content font size",
                         Some("Adjust the base size used for pages"),
-                        self.size_field(appearance_settings::PAGES_SIZE, window, cx),
+                        if cfg!(windows) {
+                            text(crate::ja::tr("Unavailable in Lite on Windows"), 12., 18., 430., t.text_tertiary).into_any_element()
+                        } else { self.size_field(appearance_settings::PAGES_SIZE, window, cx) },
                     ),
                 ],
             ),
@@ -1988,6 +2162,9 @@ impl Render for SettingsPane {
             return voice::render(window, cx);
         }
         if section == "Keyboard shortcuts" {
+            if self.page.read(cx).edit_popout.replace(false) {
+                return keyboard_shortcuts::edit_popout(window, cx);
+            }
             return keyboard_shortcuts::render(window, cx);
         }
         if section == "Usage & billing" {
@@ -2068,7 +2245,7 @@ impl Render for SettingsPane {
         if section == "Code Review" {
             return code_review::render(self.page.clone(), window, cx);
         }
-        // Unimplemented sections retain their title-only surface.
+        // All remaining sections share the same settings layout.
         let groups = match section {
             "General" => self.general(&t, window, cx),
             "Notifications" => self.notifications_page(&t, window, cx),
@@ -2085,8 +2262,8 @@ impl Render for SettingsPane {
         let mut reset = (section == "Codex Micro").then(|| self.reset_layout_button(&t, cx));
         // 26.1120 settings sections are flat: a bordered header, then full-width rows with
         // `after:inset-x-0 after:bottom-0 after:h-px after:bg-border` dividers.
-        let groups = groups.into_iter().map(|(title, rows)| {
-            let last = rows.len() - 1;
+        let groups = groups.into_iter().filter(|(_,rows)| !rows.is_empty()).map(|(title, rows)| {
+            let last = rows.len().saturating_sub(1);
             div()
                 .flex()
                 .flex_col()
@@ -2536,32 +2713,6 @@ pub(crate) fn select_with(
                 )),
         )
         .child(icon("chevron-down", 14., t.text_tertiary))
-}
-
-/// The `Default app` target's `<img>`: macOS's generic application icon, which the host
-/// resolves to a 1024 px image the app does not ship. Drawn from a straight-alpha image fitted
-/// to each theme's ref over its bilinear footprint (a 20 px box 1 px around the 18 px one),
-/// keyed by the theme's text color.
-// shortcut: only the 2x images at the refs' subpixel phase exist, so other scales show no
-// icon; ship the system icon (NSWorkspace) once the host resolves target icons.
-fn default_app_icon(t: &Theme) -> AnyElement {
-    div()
-        .size(px(18.))
-        .flex_none()
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .left(px(-1.))
-                .top(px(-1.))
-                .child(crate::icon::icon_sized(
-                    "settings-default-app",
-                    20.,
-                    20.,
-                    t.text,
-                )),
-        )
-        .into_any_element()
 }
 
 /// An app icon `<img>` (`path`, e.g. the app's 64 px `apps/zed.png`, in an 18 px box) at

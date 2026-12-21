@@ -114,6 +114,14 @@ impl Root {
     /// Reads Home's task suggestions; a failure leaves the list empty, as the original's
     /// `retry: false` query shows nothing.
     pub(crate) fn load_task_suggestions(&self, cx: &mut Context<Self>) {
+        if !suggestions_enabled(cx) {
+            self.home.update(cx, |home, cx| {
+                home.suggestions_loading = false;
+                home.suggestions.clear();
+                cx.notify();
+            });
+            return;
+        }
         let host = self.host.clone();
         self.home.update(cx, |home, cx| {
             home.suggestions_loading = true;
@@ -128,7 +136,9 @@ impl Root {
             this.update(cx, |this, cx| {
                 this.home.update(cx, |home, cx| {
                     home.suggestions_loading = false;
-                    home.suggestions = items.unwrap_or_default();
+                    if suggestions_enabled(cx) {
+                        home.suggestions = items.unwrap_or_default();
+                    }
                     cx.notify();
                 })
             })
@@ -545,4 +555,11 @@ mod tests {
         assert_eq!(cards[1].prompt.as_deref(), Some("Fix it"));
         assert!(suggestions(&json!({})).is_empty());
     }
+}
+
+fn suggestions_enabled(cx: &gpui::App) -> bool {
+    !cx.try_global::<crate::host_settings::Settings>()
+        .is_some_and(|s| {
+            s.read_all().get("ambient-suggestions-enabled") == Some(&serde_json::Value::Bool(false))
+        })
 }
