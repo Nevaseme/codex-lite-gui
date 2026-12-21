@@ -45,6 +45,9 @@ use url::Url;
 
 mod app_tools;
 mod state_fields;
+mod project_layout;
+use ui::screens::sidebar::projects::PausedProject;
+pub type SidebarProjects = (Vec<Project>, Vec<PausedProject>);
 pub use app_tools::{AppToolEvents, AppTools, ToolEvent};
 mod automation_schedule;
 pub mod automation_source;
@@ -164,6 +167,14 @@ pub trait Host: Send + Sync {
     /// Reads the original sidebar project state off the UI thread.
     fn projects(&self) -> Result<Vec<Project>> {
         bail!("sidebar project state is unsupported by this host")
+    }
+
+    fn sidebar_projects(&self) -> Result<SidebarProjects> {
+        self.projects().map(|rows| (rows, Vec::new()))
+    }
+
+    fn arrange_project(&self, _id: &str, _pause: bool, _target: Option<&str>) -> Result<()> {
+        bail!("local project layout is unsupported by this host")
     }
 
     fn terminal_workspaces(&self, _thread_id: &str, cwd: &str) -> Result<Vec<String>> {
@@ -1804,6 +1815,26 @@ impl Host for LocalHost {
         Some(self.native_computer_use.clone())
     }
 
+    fn sidebar_projects(&self) -> Result<SidebarProjects> {
+        if !cfg!(windows) {
+            return self.projects().map(|rows| (rows, Vec::new()));
+        }
+        let mut state = self.read_global_fields(
+            &["local-projects", "pinned-project-ids", "project-order", project_layout::KEY], true, true,
+        )?;
+        let paused = project_layout::split(&mut state).into_iter()
+            .map(|(id, name, root)| PausedProject {
+                id: id.into(), label: name.into(), root: root.map(Into::into),
+            }).collect();
+        let active = project_rows(&state, &self.home, |path, _| Ok(Some(Path::new(path).exists())))?;
+        Ok((active, paused))
+    }
+
+    fn arrange_project(&self, id: &str, pause: bool, target: Option<&str>) -> Result<()> {
+        ensure!(cfg!(windows), "Windows only");
+        self.update_global_state(|state| project_layout::arrange(state, id, pause, target))
+    }
+
     fn projects(&self) -> Result<Vec<Project>> {
         // CLI 0.146 does not implement project/list. Windows keeps the official
         // roots readable and applies this client's changes through its overlay.
@@ -2783,6 +2814,14 @@ impl Host for CloudHost {
 
     fn projects(&self) -> Result<Vec<Project>> {
         self.local.projects()
+    }
+
+    fn sidebar_projects(&self) -> Result<SidebarProjects> {
+        self.local.sidebar_projects()
+    }
+
+    fn arrange_project(&self, id: &str, pause: bool, target: Option<&str>) -> Result<()> {
+        self.local.arrange_project(id, pause, target)
     }
 
     fn terminal_workspaces(&self, thread_id: &str, cwd: &str) -> Result<Vec<String>> {

@@ -95,7 +95,7 @@ impl Root {
             if let Some(root) = &selected {
                 host.add_project(std::path::Path::new(root))?;
             }
-            Ok::<_, anyhow::Error>((selected, host.projects()?))
+            Ok::<_, anyhow::Error>((selected, host.sidebar_projects()?))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result: Result<_> = read.await;

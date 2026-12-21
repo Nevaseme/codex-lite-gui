@@ -374,6 +374,19 @@ const fn project_items(pin: Item) -> [Item; 8] {
 const PROJECT_ITEMS: [Item; 8] = project_items(PIN_PROJECT);
 const PINNED_PROJECT_ITEMS: [Item; 8] = project_items(UNPIN_PROJECT);
 
+const fn local_project_items(pin: Item) -> [Item; 9] {
+    let [pin, edit, up, sep, read, archive, sep2, remove] = project_items(pin);
+    [pin, edit, up, Item {
+        id: "pause-project",
+        label: "Pause project",
+        icon: Some(include_bytes!("../../../../../assets/icons/folder.svg")),
+        accelerator: None,
+        submenu: &[],
+    }, sep, read, archive, sep2, remove]
+}
+const LOCAL_ITEMS: [Item; 9] = local_project_items(PIN_PROJECT);
+const LOCAL_PINNED_ITEMS: [Item; 9] = local_project_items(UNPIN_PROJECT);
+
 impl HomeSidebar {
     pub(super) fn section_menu_open(&self, id: &str) -> bool {
         self.menu
@@ -392,8 +405,9 @@ impl HomeSidebar {
                     .iter()
                     .any(|p| p.pinned && p.id.as_ref() == id) =>
             {
-                &PINNED_PROJECT_ITEMS
+                if self.local_projects { &LOCAL_PINNED_ITEMS } else { &PINNED_PROJECT_ITEMS }
             }
+            Some(_) if self.local_projects => &LOCAL_ITEMS,
             Some(_) => &PROJECT_ITEMS,
             None if menu.section.is_some() => &SECTION_ITEMS,
             None => &ITEMS,
@@ -503,6 +517,7 @@ impl HomeSidebar {
             "mark-thread-unread" if thread.is_some_and(|t| self.unread.iter().any(|u| u == t)) => {
                 "Mark as read"
             }
+            _ if self.menu.as_ref().is_some_and(|m| m.project.is_some()) => crate::ja::tr(item.label),
             _ => item.label,
         }
         .into()
@@ -687,6 +702,12 @@ impl HomeSidebar {
             let command = match id {
                 "pin-project" => ProjectCommand::Pin(true),
                 "unpin-project" => ProjectCommand::Pin(false),
+                "pause-project" => ProjectCommand::Arrange { paused: true, target: None },
+                "move-project-up" if self.local_projects => {
+                    let Some(index) = self.projects.iter().position(|p| p.id.as_ref() == project) else { return; };
+                    if index == 0 { return; }
+                    ProjectCommand::Arrange { paused: false, target: Some(self.projects[index - 1].id.to_string()) }
+                }
                 "mark-project-threads-read" => ProjectCommand::MarkRead,
                 "archive-project-threads" => ProjectCommand::Archive,
                 "edit-project" | "move-project-up" | "remove-project" => {

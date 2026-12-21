@@ -1978,12 +1978,12 @@ impl Root {
         let local = self.host_id == "local";
         let read = cx.background_spawn(async move {
             if local {
-                (host.projects(), host.thread_emojis())
+                (host.sidebar_projects(), host.thread_emojis())
             } else {
                 let projects =
                     host::app_server_projects(&bridge, std::path::Path::new(""), json!({}), false)
                         .await;
-                (projects, Ok(Vec::new()))
+                (projects.map(|rows| (rows, Vec::new())), Ok(Vec::new()))
             }
         });
         self.project_load = Some(cx.spawn(async move |this, cx| {
@@ -2192,7 +2192,7 @@ impl Root {
     /// The sidebar's projects, and Home's `/project` choices: the ones with a root on disk.
     fn set_projects(
         &mut self,
-        projects: Vec<ui::screens::sidebar::Project>,
+        (projects, paused): host::SidebarProjects,
         cx: &mut Context<Self>,
     ) {
         hotkey::projects(self, &projects, cx);
@@ -2205,8 +2205,11 @@ impl Root {
         let composer = self.home.read(cx).composer.clone();
         composer.update(cx, |composer, _| composer.set_slash_projects(choices));
         self.show_projects(Ok(projects.as_slice()), cx);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_projects(projects, cx));
+        let local = self.host_id == "local";
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_paused_projects(paused, local);
+            sidebar.set_projects(projects, cx);
+        });
     }
 
     fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2238,7 +2241,7 @@ impl Root {
                 };
                 cx.background_spawn(async move {
                     let root = host.add_project(&path)?;
-                    Ok::<_, anyhow::Error>(Some((root, host.projects()?)))
+                    Ok::<_, anyhow::Error>(Some((root, host.sidebar_projects()?)))
                 })
                 .await
             }
@@ -2256,8 +2259,7 @@ impl Root {
                 match result {
                     Ok(Some((root, projects))) => {
                         this.project_load = None;
-                        this.sidebar
-                            .update(cx, |sidebar, cx| sidebar.set_projects(projects, cx));
+                        this.set_projects(projects, cx);
                         this.select_project(root, window, cx);
                     }
                     Ok(None) => {}
@@ -2332,7 +2334,7 @@ impl Root {
                 .as_str()
                 .context("created project has no root")?
                 .to_owned();
-            Ok::<_, anyhow::Error>((root, host.projects()?))
+            Ok::<_, anyhow::Error>((root, host.sidebar_projects()?))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = read.await;

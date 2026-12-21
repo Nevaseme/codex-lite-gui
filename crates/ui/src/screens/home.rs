@@ -915,15 +915,16 @@ fn pick_location(owner: &Entity<HomeMain>, index: usize, cx: &mut App) {
     });
 }
 
-fn remote_computers(cx: &App) -> &[super::connections::Connection] {
+fn remote_computers(cx: &App) -> impl Iterator<Item = &super::connections::Connection> {
     cx.try_global::<super::connections::ConnectionsState>()
         .and_then(|state| state.connections.as_deref())
         .unwrap_or_default()
+        .iter()
+        .filter(|row| row.show_in_workspace())
 }
 
 fn pick_remote(owner: &Entity<HomeMain>, host_id: &str, cx: &mut App) {
     if !remote_computers(cx)
-        .iter()
         .any(|row| row.host_id == host_id && row.state == "connected")
     {
         return;
@@ -941,7 +942,7 @@ fn location_enabled(location: &LocationMenu, has_project: bool, cx: &App) -> [bo
     [
         true,
         has_project,
-        !remote_computers(cx).is_empty(),
+        remote_computers(cx).next().is_some(),
         has_project && !location.cloud_environments.is_empty(),
     ]
 }
@@ -1135,7 +1136,7 @@ fn location_menu(
                     .max_h(px(300.))
                     .overflow_y_scroll()
                     .track_scroll(&location.remote_scroll)
-                    .children(remote_computers(cx).iter().enumerate().map(|(index, row)| {
+                    .children(remote_computers(cx).enumerate().map(|(index, row)| {
                         let connected = row.state == "connected";
                         let label: SharedString = if connected {
                             row.display_name.clone().into()
@@ -1378,7 +1379,6 @@ fn utility_bar(
     let location_menu = location_menu(owner, location, has_project, t, cx, window);
     let remote_label = location.remote_host.as_ref().map(|id| {
         remote_computers(cx)
-            .iter()
             .find(|row| &row.host_id == id)
             .map_or_else(|| id.clone(), |row| row.display_name.clone())
     });
@@ -1567,10 +1567,9 @@ fn utility_bar(
                                         match key {
                                             "enter" | "space" if menu.open => {
                                                 if menu.choosing_remote {
-                                                    if let Some(row) =
-                                                        remote_computers(cx).get(menu.selected)
-                                                    {
-                                                        let id = row.host_id.clone();
+                                                    let id = remote_computers(cx).nth(menu.selected)
+                                                        .map(|row| row.host_id.clone());
+                                                    if let Some(id) = id {
                                                         pick_remote(&key_owner, &id, cx);
                                                     }
                                                 } else if location_enabled(menu, has_project, cx)
@@ -1585,7 +1584,7 @@ fn utility_bar(
                                             "escape" => set_location(&key_owner, Some(false), cx),
                                             "up" | "down" if menu.open => {
                                                 let step = if key == "up" { -1 } else { 1 };
-                                                let computers = remote_computers(cx);
+                                                let computers: Vec<_> = remote_computers(cx).collect();
                                                 let selected = if menu.choosing_remote {
                                                     step_enabled(
                                                         computers.len(),

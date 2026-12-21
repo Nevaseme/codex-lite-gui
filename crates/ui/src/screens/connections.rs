@@ -131,6 +131,26 @@ pub struct Connection {
     pub color: Option<String>,
 }
 
+impl Connection {
+    /// WSL discovery lists installed distributions, including stopped ones.
+    /// Keep the full inventory in Settings, and show only usable WSL hosts elsewhere.
+    pub(crate) fn show_in_workspace(&self) -> bool {
+        self.source != "wsl" || self.state == "connected"
+    }
+}
+
+#[test]
+fn only_connected_wsl_hosts_are_workspace_choices() {
+    let mut row = Connection { source: "wsl".into(), ..Default::default() };
+    for state in ["", "disconnected", "connecting", "error", "connected"] {
+        row.state = state.into();
+        assert_eq!(row.show_in_workspace(), state == "connected");
+    }
+    row.source = "ssh".into();
+    row.state = "disconnected".into();
+    assert!(row.show_in_workspace());
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SshDraft {
     pub host_id: Option<String>,

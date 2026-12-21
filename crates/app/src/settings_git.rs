@@ -399,7 +399,7 @@ impl Root {
                 };
                 cx.background_spawn(async move {
                     host.add_project(&path)?;
-                    host.projects().map(Some)
+                    host.sidebar_projects().map(Some)
                 })
                 .await
             }
@@ -426,7 +426,7 @@ impl Root {
         let host = self.host.clone();
         let read = cx.background_spawn(async move {
             let mut result = Vec::new();
-            for project in host.projects()? {
+            for project in host.sidebar_projects()?.0 {
                 let Some(root) = project.root.as_ref() else { continue; };
                 let mut response = host::json_body(&host.fetch(&host::Request::post("local-environments", Some(json!({"workspaceRoot": root.as_ref()}))))?)?;
                 let rows = response["environments"].as_array_mut().context("Missing environment list")?;

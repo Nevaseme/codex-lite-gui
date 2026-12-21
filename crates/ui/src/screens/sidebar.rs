@@ -331,6 +331,9 @@ pub struct HomeSidebar {
     /// `(thread id, row label, updated timestamp)` in `thread/list` order.
     threads: Vec<(String, SharedString, i64)>,
     projects: Vec<Project>,
+    local_projects: bool,
+    paused_projects: Vec<projects::PausedProject>,
+    paused_expanded: bool,
     // Host-bound windows show their own projects in the standard Projects section.
     remote_projects: Option<HashMap<String, RemoteProjects>>,
     pub threads_state: ListState,
@@ -503,6 +506,9 @@ impl HomeSidebar {
                 })
                 .collect(),
             projects: Vec::new(),
+            local_projects: false,
+            paused_projects: Vec::new(),
+            paused_expanded: false,
             remote_projects: None,
             threads_state: ListState::Ready,
             projects_state: ListState::Ready,
@@ -624,11 +630,9 @@ impl HomeSidebar {
             .try_global::<super::connections::ConnectionsState>()?
             .connections
             .as_deref()?;
-        if connections.is_empty() {
-            return None;
-        }
         let groups: Vec<_> = connections
             .iter()
+            .filter(|host| host.show_in_workspace())
             .map(|host| {
                 let status = match host.state.as_str() {
                     "connected" => "Connected",
@@ -641,6 +645,9 @@ impl HomeSidebar {
                 )
             })
             .collect();
+        if groups.is_empty() {
+            return None;
+        }
         Some(div().children(groups.into_iter().map(|(host, heading)| {
             let load = projects.get(&host);
             let rows = match load {
@@ -743,7 +750,8 @@ impl HomeSidebar {
         let rows: Vec<AnyElement> = self
             .projects
             .iter()
-            .map(|project| {
+            .enumerate()
+            .map(|(index, project)| {
                 let group = project.id.clone();
                 let project_id = project.id.to_string();
                 let color = theme.text_default_nav;
@@ -926,6 +934,11 @@ impl HomeSidebar {
                             Side::Top,
                         ))
                     });
+                let row = if self.local_projects {
+                    projects::movable(row, project.id.clone(), project.label.clone(), index, false)
+                } else {
+                    row
+                };
                 crate::rounded_clip(RADIUS_ROW, shapes::Corner::Squircle, row).into_any_element()
             })
             .collect();
@@ -1639,6 +1652,7 @@ impl Render for HomeSidebar {
                         div()
                             .group(key.clone())
                             .when(i == 0, |d| d.debug_selector(|| "projects-header".into()))
+                            .when(i == 0 && self.local_projects, |d| projects::destination(d, false))
                             .when(i == 1, |d| d.debug_selector(|| "recents-header".into()))
                             .relative()
                             .h(px(30.))
@@ -1748,7 +1762,9 @@ impl Render for HomeSidebar {
                 .px(px(8.))
                 .children(pinned)
                 .when(self.chat_options.organize == Organize::Project, |d| {
-                    d.child(projects).children(self.remote_groups(window, cx))
+                    d.child(projects)
+                        .children(self.paused_group(window, cx))
+                        .children(self.remote_groups(window, cx))
                 })
                 .children((0..self.sections.len()).map(|index| {
                     let body = self.custom_body(index, window, cx);

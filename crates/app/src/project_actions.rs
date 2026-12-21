@@ -19,7 +19,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let id = action.project.clone();
-        match action.command {
+        match action.command.clone() {
+            ProjectCommand::Arrange { paused, target } => {
+                if self.host_id != "local" || !cfg!(windows) {
+                    return;
+                }
+                self.store_project(cx, move |host| {
+                    host.arrange_project(&id, paused, target.as_deref())
+                });
+            }
             ProjectCommand::Pin(pinned) => {
                 self.store_project(cx, move |host| host.set_project_pinned(&id, pinned));
             }
@@ -70,7 +78,7 @@ impl Root {
             let result = cx
                 .background_spawn(async move {
                     change(host.as_ref())?;
-                    host.projects()
+                    host.sidebar_projects()
                 })
                 .await;
             this.update(cx, |this, cx| match result {

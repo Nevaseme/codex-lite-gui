@@ -530,7 +530,7 @@ async fn load(
                 .collect::<HashSet<_>>();
         (evaluations, Arc::new(hidden_plugins))
     });
-    let project_roots = host.projects().map(|projects| {
+    let project_roots = host.sidebar_projects().map(|(projects, _)| {
         projects
             .into_iter()
             .filter_map(|project| project.root.map(|root| root.to_string()))
