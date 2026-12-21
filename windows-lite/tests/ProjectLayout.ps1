@@ -1,8 +1,8 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile")][string]$Navigation="",[string]$MetricFile)
 $ErrorActionPreference='Stop'
-if (Get-Process -Name codex-session,codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue) {throw 'Lite already open'}
+if (Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue) {throw 'Lite already open'}
 $agent=(Get-Item -LiteralPath "$Build/codex-session.exe").FullName
 $bin=(Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName
 $env:CODEX_BIN=(Get-Item -LiteralPath $Fixture).FullName
@@ -27,6 +27,8 @@ public static class ProjectPoint {
 }
 '@
 $root=New-Item -Type Directory -Path (Join-Path $env:TEMP ('lite-layout-'+[guid]::NewGuid().ToString('N').Substring(0,8)))
+# Keep both the socket and the profile separate even if the user's backend is running.
+$env:LOCALAPPDATA="$root/local"
 $env:APPDATA="$root/app"
 $env:CODEX_HOME="$root/home"
 $env:CODEX_GPUI_CWD=$root.FullName
@@ -127,6 +129,7 @@ function Open-LayoutWindow {
         if($ui.HasExited -or $clock.Elapsed.TotalSeconds -gt 35){throw 'No test GUI'}
         $script:hwnd=[WindowSmoke]::Find($ui.Id)
     } until ($hwnd -ne 0)
+    $script:windowMs=$clock.ElapsedMilliseconds
     if(![WindowSmoke]::ShowBehind($hwnd)){throw 'Could not show test window'}
     Start-Sleep -Seconds 3
 }
@@ -148,8 +151,51 @@ try{
     if(!$s.ready -or $s.pid -ne $service.Id -or $s.clients -or $s.busy){throw 'Not a clean test session'}
     $cycle=1
     Open-LayoutWindow
+    if ($MetricFile) {
+        $null=Get-TestRect '^QA-Alpha$'
+        Add-Type -Path "$PSScriptRoot/Footprint.cs"
+        Start-Sleep -Seconds 6
+        $procs=@($ui,$service)
+        $start=@($procs|ForEach-Object {$_.Refresh();$_.TotalProcessorTime.TotalMilliseconds})
+        Start-Sleep -Seconds 5
+        $end=@($procs|ForEach-Object {$_.Refresh();$_.TotalProcessorTime.TotalMilliseconds})
+        $sample=[LiteFootprint]::Sample($ui,$hwnd)
+        $broker=[LiteFootprint]::Sample($service,[IntPtr]::Zero)
+        $row=[pscustomobject]@{Build=Split-Path $Build -Leaf;Keep=[bool]$env:CODEX_LITE_KEEP_HEAP_CACHE;WindowMs=$script:windowMs;Gui=$sample[0];Broker=$broker[0];GuiCommit=[math]::Round($ui.PrivateMemorySize64/1MB,2);GuiCpuMs=$end[0]-$start[0];BrokerCpuMs=$end[1]-$start[1];GuiLarge=$sample[3];GuiSmall=$sample[4]}
+        $row|Export-Csv -NoTypeInformation -Append -LiteralPath $MetricFile
+        Write-Host "GUI $($row.Gui) MiB, session $($row.Broker) MiB"
+        return
+    }
     if ($Inspect){
         Get-TestElements|Where-Object {$_.Current.Name}|Select-Object -First 32 | ForEach-Object {Write-Host $_.Current.ControlType.ProgrammaticName $_.Current.Name.Substring(0,[Math]::Min(42,$_.Current.Name.Length)) $_.Current.BoundingRectangle}
+        return
+    }
+    if ($Navigation) {
+        switch ($Navigation) {
+            Chat {
+                Invoke-TestClick '^Switch mode, current mode: Codex$'
+                Invoke-TestClick '^ChatGPT$'
+                $null=Get-TestRect '^Switch mode, current mode: ChatGPT$'
+                if (@(Get-TestElements|Where-Object {$_.Current.Name -match '^(QA-Alpha|Project actions|Location|Dismiss subagent banner|Codex 残り)'}).Count){throw 'Codex-only controls leaked into ChatGPT'}
+                Invoke-TestClick '^Switch mode, current mode: ChatGPT$'
+                Invoke-TestClick '^Codex$'
+                $null=Get-TestRect '^QA-Alpha$'
+            }
+            Settings {
+                Invoke-TestClick '^(設定を開く|Open settings)$'
+                $null=Get-TestRect '^(一般|General)$'
+            }
+            Profile {
+                Invoke-TestClick '^(プロフィール|Profile)$'
+                Invoke-TestClick '^(設定|Settings)$'
+                $null=Get-TestRect '^(一般|General)$'
+            }
+            Usage {
+                Invoke-TestClick '^(Codex 残り|Codex remaining).*73%.*42%'
+                $null=Get-TestRect '^(使用状況と請求|Usage & billing)$'
+            }
+        }
+        Write-Host "Verified $Navigation"
         return
     }
     if($CheckWsl){

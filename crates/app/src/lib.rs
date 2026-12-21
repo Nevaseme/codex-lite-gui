@@ -992,7 +992,8 @@ impl Root {
                 }
             }).detach();
         }
-        let sidebar = cx.new(|_| {
+        let sidebar = cx.new(|cx| {
+            cx.observe_global::<settings::usage::State>(|_: &mut HomeSidebar, cx| cx.notify()).detach();
             let mut sidebar = HomeSidebar::new(&[], None);
             sidebar.threads_state = ListState::Loading;
             sidebar.set_activity_archive_supported(!bridge.is_acp());
@@ -2078,6 +2079,7 @@ impl Root {
     /// The first page of the account's ChatGPT conversations, like the original's
     /// `chatgpt-conversations` query; a failure is logged and keeps the shown rows.
     fn load_chatgpt_chats(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sidebar.update(cx, |s,cx| s.set_chatgpt_status(ListState::Loading,cx));
         let host = self.host.clone();
         let task = cx.spawn_in(window, async move |this, cx| -> Result<()> {
             let chats = cx
@@ -2090,10 +2092,12 @@ impl Root {
                         .and_then(chatgpt_chats::chats)
                 })
                 .await
-                .context("ChatGPT conversations")?;
+                .context("ChatGPT conversations");
             this.update(cx, |this, cx| {
-                this.sidebar
-                    .update(cx, |s, cx| s.set_chatgpt_chats(chats, cx))
+                this.sidebar.update(cx, |s, cx| match chats {
+                    Ok(chats) => s.set_chatgpt_chats(chats, cx),
+                    Err(_) => s.set_chatgpt_status(ListState::Failed, cx),
+                })
             })
         });
         log_err(task, cx);

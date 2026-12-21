@@ -1,6 +1,7 @@
 [CmdletBinding()]
-param([int]$Jobs=2, [string]$WindowsBackground)
+param([int]$Jobs=2, [string]$WindowsBackground, [string]$KiroAot)
 $ErrorActionPreference='Stop'
+if($KiroAot){$KiroAot=(Get-Item -LiteralPath $KiroAot).FullName}
 $root=Split-Path -Parent $PSScriptRoot
 $tools=Join-Path (Split-Path -Parent $root) 'codex-tools'
 if(Test-Path "$tools\cargo\bin\cargo.exe"){
@@ -27,6 +28,12 @@ try{
     if($LASTEXITCODE -ne 0){throw 'GUI build failed'}
     Push-Location $PSScriptRoot
     try{
+        $bundle=$env:CODEX_LITE_BUNDLE_KIRO
+        $env:CODEX_LITE_BUNDLE_KIRO=$null
+        if($KiroAot){
+            $runtime=(Get-Item -LiteralPath $KiroAot -ErrorAction Stop).FullName
+            $env:CODEX_LITE_BUNDLE_KIRO='1'
+        }
         $previous=$env:CARGO_HOME
         if(Test-Path "$tools\lite-cargo"){$env:CARGO_HOME="$tools\lite-cargo"}
         cargo test --locked --release
@@ -37,7 +44,7 @@ try{
             python -X utf8 -B "$PSScriptRoot\background\prepare.py" $engine
             if($LASTEXITCODE -ne 0){throw 'Windows Background build failed'}
         }
-    }finally{$env:CARGO_HOME=$previous;Pop-Location}
+    }finally{$env:CODEX_LITE_BUNDLE_KIRO=$bundle;$env:CARGO_HOME=$previous;Pop-Location}
     New-Item -ItemType Directory -Force -Path $release | Out-Null
     Copy-Item -LiteralPath "$root\target\x86_64-pc-windows-msvc\release\codex-gpui.exe" -Destination "$release\codex-lite-gui.exe"
     Copy-Item -LiteralPath "$PSScriptRoot\target\release\codex-session.exe","$PSScriptRoot\Mobile.ps1","$PSScriptRoot\Measure.ps1","$root\LICENSE","$root\README.md" -Destination $release
@@ -45,5 +52,7 @@ try{
         Copy-Item -LiteralPath "$PSScriptRoot\background\target\release\windows-background-lite.exe" -Destination $release
     }
     Copy-Item -LiteralPath "$root\vendor\gpui_windows\LICENSE-APACHE" -Destination $release
+    if($KiroAot){Copy-Item -LiteralPath $runtime -Destination "$release/kiro-mcp-server-0.1.1-aot.exe"}
+    Copy-Item -LiteralPath "$PSScriptRoot/src/kiro/LICENSE" -Destination "$release/LICENSE-kiro-mcp-server"
     Write-Host "Ready: $release\codex-lite-gui.exe"
 }finally{Pop-Location}

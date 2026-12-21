@@ -7,6 +7,8 @@ param([Parameter(Mandatory)][string]$Build,
       [ValidateRange(1,3)][int]$Cycles=1,
       [switch]$DraftOnly,
       [switch]$CheckLaunchers,
+      [switch]$TraceCli,
+      [switch]$DiagnosticNoPlugins,
       [switch]$CheckDormantPlugins,
       [switch]$ConcurrentIdle,
       [switch]$WithoutCompatibilityTools,
@@ -32,6 +34,47 @@ if($CheckDormantPlugins){
     $folder=New-Item -Type Directory -Path "$env:APPDATA/codex-gpui"
     @{'lite-plugin-modes'=@{'firebase@openai-curated-remote'='demand';'build-ios-apps@openai-curated-remote'='off'}} |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$folder/host-settings.json" -Encoding utf8NoBOM
+}
+if($DiagnosticNoPlugins){
+    if(!$CheckDormantPlugins -or !$DraftOnly){throw 'This control requires the isolated draft-only profile'}
+    $ids=python -B -X utf8 -c "import tomllib,pathlib,os; print(*tomllib.loads((pathlib.Path(os.environ['CODEX_HOME'])/'config.toml').read_text('utf-8-sig'))['plugins'],sep=chr(10))"
+    if($LASTEXITCODE -or !$ids){throw 'No plugin profile'}
+    # Include the two launcher overrides even if they come from a separate config layer.
+    $modes=@{'firebase@openai-curated-remote'='off';'build-ios-apps@openai-curated-remote'='off'}
+    foreach($plugin in $ids){$modes[$plugin]='off'}
+    @{'lite-plugin-modes'=$modes}|ConvertTo-Json -Depth 4|Set-Content -LiteralPath "$folder/host-settings.json" -Encoding utf8NoBOM
+}
+if($TraceCli){
+    Add-Type -TypeDefinition @"
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+using System.IO;
+using System.Globalization;
+public static class SampleCli {
+    [DllImport("kernel32", SetLastError=true)] static extern bool K32GetProcessMemoryInfo(
+        IntPtr handle,[In,Out] ulong[] counters, int size);
+    public static Task Start(int pid, string dest) {
+        return Task.Run(() => {
+            using (var p=Process.GetProcessById(pid))
+            using (var w=new StreamWriter(dest)) {
+                w.WriteLine("ElapsedMs,PrivateKiB,CommitKiB,CpuMs");
+                var clock=Stopwatch.StartNew();
+                var data=new ulong[12];
+                data[0]=96;
+                while(clock.ElapsedMilliseconds<9500 && !p.HasExited) {
+                    if(!K32GetProcessMemoryInfo(p.Handle,data,96) || data[10]==0)
+                        throw new InvalidOperationException("Process measurement failed");
+                    w.WriteLine(String.Format(CultureInfo.InvariantCulture,"{0},{1},{2},{3:F1}",clock.ElapsedMilliseconds,data[10]/1024,data[9]/1024,p.TotalProcessorTime.TotalMilliseconds));
+                    Thread.Sleep(40);
+                }
+            }
+        });
+    }
+}
+"@
 }
 $seq=0
 $worker=$null
@@ -168,6 +211,11 @@ try {
         $released=$false
         $timer=[Diagnostics.Stopwatch]::StartNew()
         Save-Tree 'passive'
+        if($TraceCli){
+            $cli=@(Get-CimInstance Win32_Process -Property Name,ProcessId -Filter "ParentProcessId=$($owned.Id) AND Name='codex.exe'")
+            if($cli.Count -ne 1){throw 'No unique test CLI'}
+            $task=[SampleCli]::Start($cli[0].ProcessId,"$dest/cli-$cycle.csv")
+        }
         $timer.Restart()
         $request=@{threadId=$id;excludeTurns=$true}
         if(!$WithoutCompatibilityTools){$request.liteToolCatalog=$tools}
@@ -187,6 +235,10 @@ try {
             $unexpected=@(Import-Csv "$dest/tree.csv" | Where-Object {$_.Family -in 'Firebase MCP','XcodeBuildMCP'})
             if($pluginStarts.Count -or $unexpected.Count){throw 'Unexpected plugin activity during prewarm'}
             Write-Host 'No Firebase or Xcode startup events or sampled launchers'
+        }
+        if($TraceCli){
+            $task.GetAwaiter().GetResult()|Out-Null
+            [pscustomobject]@{Cycle=$cycle;ResumeMs=$ms;Control=[bool]$DiagnosticNoPlugins}|Export-Csv -NoTypeInformation -Append -LiteralPath "$dest/trace-summary.csv"
         }
         if($DraftOnly){Write-Host "Resume $ms ms. Draft-only test."; break}
         while($timer.Elapsed.TotalSeconds -lt $IdleSeconds+4){Start-Sleep -Milliseconds 300}

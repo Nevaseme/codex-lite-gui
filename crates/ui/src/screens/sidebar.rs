@@ -354,6 +354,7 @@ pub struct HomeSidebar {
     mode: usize,
     mode_menu: Option<mode::ModeMenu>,
     chatgpt_chats: Vec<ChatGptChat>,
+    chatgpt_status: ListState,
     activity_button: Bounds<Pixels>,
     worktree_tip: bool,
     worktree_tip_epoch: u64,
@@ -527,6 +528,7 @@ impl HomeSidebar {
             mode: DEFAULT_MODE,
             mode_menu: None,
             chatgpt_chats: Vec::new(),
+            chatgpt_status: ListState::Loading,
             activity_button: Bounds::default(),
             worktree_tip: false,
             worktree_tip_epoch: 0,
@@ -1520,8 +1522,7 @@ impl HomeSidebar {
     }
 
     fn recents_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let chatgpt = self.chatgpt_surface() && !self.chatgpt_chats().is_empty();
-        let local = match self.threads_state {
+        match self.threads_state {
             ListState::Loading if self.threads.is_empty() => {
                 sidebar_empty("Loading chats…", cx).into_any_element()
             }
@@ -1538,19 +1539,11 @@ impl HomeSidebar {
                     cx,
                 ))
                 .into_any_element(),
-            ListState::Ready if !self.has_more && self.recents().next().is_none() && !chatgpt => {
+            ListState::Ready if !self.has_more && self.recents().next().is_none() => {
                 sidebar_empty("No chats", cx).into_any_element()
             }
             ListState::Ready | ListState::Loading => self.rows(ThreadGroup::Recents, window, cx),
-        };
-        // shortcut: ChatGPT rows follow the local ones instead of merging by update time;
-        // interleave when Recents sorts both sources together.
-        div()
-            .flex()
-            .flex_col()
-            .child(local)
-            .child(self.chatgpt_rows(window, cx))
-            .into_any_element()
+        }
     }
 
     fn custom_body(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1622,9 +1615,55 @@ pub fn home_sidebar(cx: &mut App, selected_thread: Option<&str>) -> AnyView {
         .into()
 }
 
+impl HomeSidebar {
+    fn quick_settings(&self, cx: &App) -> Div {
+        use crate::screens::{computer_use::Load, settings::{subtrees::OpenSection, usage}};
+        let t = cx.theme();
+        let hover = t.ghost_hover;
+        let ja = crate::ja::enabled();
+        let mut row = div().flex_none().flex().items_center().mx(px(10.)).py(px(7.))
+            .border_t_1().border_color(t.border).gap(px(4.));
+        if !self.chatgpt_surface() {
+            let remaining = cx.try_global::<usage::State>().and_then(|state| {
+                let Load::Ready(limits) = &state.limits else { return None };
+                usage::remaining_label(limits, ja)
+            });
+            let title = if ja { "Codex 残り" } else { "Codex remaining" };
+            let detail = remaining.as_deref().unwrap_or(if ja { "使用状況を確認" } else { "View usage" });
+            row = row.child(div().id("lite-usage").role(gpui::Role::Button)
+                .aria_label(format!("{title} {detail}")).tab_index(0)
+                .flex_1().min_w_0().overflow_hidden().px(px(8.)).py(px(4.))
+                .rounded(px(9.)).cursor_pointer().hover(move |d| d.bg(hover))
+                .child(text(if remaining.is_some() { title } else { "Codex" }, 12.,16.,500.,t.text_secondary))
+                .child(text(detail.to_owned(),13.,18.,500.,t.text))
+                .on_click(|_, window, cx| window.dispatch_action(
+                    Box::new(OpenSection { label: "Usage & billing".into() }), cx)));
+        }
+        row.child(div().id("lite-settings").role(gpui::Role::Button)
+            .aria_label(crate::ja::tr("Open settings")).tab_index(0)
+            .flex().flex_none().items_center().gap(px(5.)).p(px(8.))
+            .rounded(px(9.)).cursor_pointer().hover(move |d| d.bg(hover))
+            .child(icon("settings-general",16.,t.text_secondary))
+            .child(text(crate::ja::tr("Settings"),13.,18.,450.,t.text))
+            .on_click(crate::dispatch::<crate::OpenSettings>))
+    }
+}
+
 impl Render for HomeSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let contents = if self.activity_clock.is_some() {
+        let contents = if self.chatgpt_surface() {
+            // Never render local project names, pinned threads or pending activity in Chat.
+            let t = cx.theme();
+            div().px(px(12.)).flex().flex_col().gap(px(6.))
+                .child(text(crate::ja::tr("ChatGPT conversations"), 13., 20., 500., t.text_secondary))
+                .when(self.chatgpt_chats.is_empty(), |d| d.child(
+                    sidebar_empty(crate::ja::tr(match self.chatgpt_status {
+                        ListState::Loading => "Loading chats…",
+                        ListState::Failed => "Could not load ChatGPT history",
+                        ListState::Ready => "No chats",
+                    }), cx)))
+                .child(self.chatgpt_rows(window, cx)).into_any_element()
+        } else if self.activity_clock.is_some() {
             self.activity_list(window, cx)
         } else {
             let recents = self
@@ -1787,7 +1826,7 @@ impl Render for HomeSidebar {
             .child(home_sidebar_header(
                 !self.unread.is_empty(),
                 self.activity_clock.is_some(),
-                self.activity_available,
+                self.activity_available && !self.chatgpt_surface(),
                 self.mode_switch(window, cx),
                 cx,
             ))
@@ -1809,6 +1848,7 @@ impl Render for HomeSidebar {
                     .pb(px(16.))
                     .child(contents),
             )
+            .when(cfg!(windows), |d| d.child(self.quick_settings(cx)))
             .children(crate::updater::banner(window, cx))
             .children(
                 self.menu

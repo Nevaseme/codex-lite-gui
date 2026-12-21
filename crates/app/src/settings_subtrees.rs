@@ -27,8 +27,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if let Some(section) = ui::screens::settings::section(&action.label) {
-            self.settings_section = Some(section);
-            self.navigate(Route::Settings, window, cx);
+            self.open_settings_section(section, window, cx);
         }
     }
 

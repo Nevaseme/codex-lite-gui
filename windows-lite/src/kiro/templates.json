@@ -1,0 +1,1 @@
+{"resourceTemplates":[{"name":"kiro-session-transcript","uriTemplate":"kiro-session://{session_id}/transcript","title":"Kiro session transcript","description":"The newest events of a Kiro session's feed as JSON. Subscribe for notifications/resources/updated; page with kiro_stream_session.","mimeType":"application/json"}]}

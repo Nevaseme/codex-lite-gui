@@ -13,6 +13,10 @@ fn main() {
                 "codexHome":std::env::var("CODEX_HOME").unwrap()}),
             "account/read" => json!({"account": null,"requiresOpenaiAuth":false}),
             "getAuthStatus" => json!({"requiresOpenaiAuth":false}),
+            "account/rateLimits/read" => json!({"rateLimits":{
+                "primary":{"windowDurationMins":300,"usedPercent":27},
+                "secondary":{"windowDurationMins":10080,"usedPercent":58}
+            }}),
             "config/read" => json!({"config":{}}),
             "plugin/installed" => json!({"marketplaces":[]}),
             "thread/start" | "thread/resume" | "turn/start" => panic!("Unexpected request"),

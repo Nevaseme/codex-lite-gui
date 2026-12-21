@@ -141,7 +141,7 @@ impl HomeSidebar {
                         .flex()
                         .flex_col()
                         .child(text(label, 14., 20., 430., t.text))
-                        .child(text(caption, 12., 14., 430., t.text_tertiary)),
+                        .child(text(crate::ja::tr(caption), 12., 14., 430., t.text_tertiary)),
                 )
                 .children((i == current).then(|| icon("menu-check", 16., check)))
                 .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {

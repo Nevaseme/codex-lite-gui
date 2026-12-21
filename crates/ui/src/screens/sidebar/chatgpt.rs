@@ -28,6 +28,11 @@ impl HomeSidebar {
         self.mode != super::DEFAULT_MODE
     }
 
+    pub fn set_chatgpt_status(&mut self, status: super::ListState, cx: &mut Context<Self>) {
+        self.chatgpt_status = status;
+        cx.notify();
+    }
+
     pub fn chatgpt_chats(&self) -> &[ChatGptChat] {
         &self.chatgpt_chats
     }
@@ -35,6 +40,7 @@ impl HomeSidebar {
     /// The original's `chatgpt-conversations` query drops a failed page without a message,
     /// so only a loaded page replaces the rows.
     pub fn set_chatgpt_chats(&mut self, chats: Vec<ChatGptChat>, cx: &mut Context<Self>) {
+        self.chatgpt_status = super::ListState::Ready;
         self.chatgpt_chats = chats;
         cx.notify();
     }

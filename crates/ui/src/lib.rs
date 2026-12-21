@@ -1513,7 +1513,7 @@ impl Shell {
             .children(updater::rail(t, window, cx))
             .child(
                 focus::ring(
-                    div().id("rail-profile"),
+                    div().id("rail-profile").role(gpui::Role::Button).aria_label(ja::tr("Profile")),
                     &profile_focus,
                     RADIUS_RAIL,
                     px(1.),
@@ -1720,6 +1720,8 @@ impl Shell {
             let in_main = MAIN_ROWS.contains(&id.as_ref());
             div()
                 .id(ElementId::Name(id.clone()))
+                .role(gpui::Role::MenuItem)
+                .aria_label(label.clone())
                 .debug_selector(move || id.to_string())
                 .h(px(28.5625))
                 .px(px(8.))
@@ -1827,7 +1829,7 @@ impl Shell {
         let usage = row(
             "profile-usage".into(),
             lead("profile-usage"),
-            "Usage".into(),
+            ja::tr("Usage").into(),
             p.usage_left.map(|left| {
                 text(format!("{left:.0}% left"), 13., 18.5714, 430., dim).into_any_element()
             }),
@@ -1843,7 +1845,7 @@ impl Shell {
         let settings = row(
             "profile-settings".into(),
             lead("settings-general"),
-            "Settings".into(),
+            ja::tr("Settings").into(),
             settings_shortcut.and_then(trail),
             Some(send(OpenSettings)),
         );

@@ -100,7 +100,7 @@ struct Call {
 pub struct Hub {
     pub(crate) plugins: crate::plugins::Policy,
     pub(crate) tools: crate::chat_tools::Catalog,
-    idle: crate::idle::Idle,
+    pub(crate) idle: crate::idle::Idle,
     input: SyncSender<Value>,
     peers: HashMap<usize, Peer>,
     calls: HashMap<u64, Call>,
@@ -333,6 +333,7 @@ impl Hub {
         match action {
             "quit" if !self.busy() || arg["force"] == true => {
                 self.ending = true;
+                self.idle.wake();
                 json!({"ok":true})
             }
             "status" | "quit" => {

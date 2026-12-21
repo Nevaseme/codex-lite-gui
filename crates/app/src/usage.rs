@@ -117,6 +117,9 @@ pub fn on_event(event: &bridge::Event, cx: &mut App) {
         && let Ok(limit) = serde_json::from_value(params["rateLimits"].clone())
     {
         cx.update_global::<State, _>(|state, _| {
+            if !matches!(state.limits, Load::Ready(_)) {
+                state.limits = Load::Ready(Arc::new(Limits::default()));
+            }
             if let Load::Ready(limits) = &mut state.limits {
                 let limits = Arc::make_mut(limits);
                 limits.rate_limits = limit;
@@ -192,11 +195,20 @@ impl Root {
         let (bridge, host) = (self.bridge.clone(), self.host.clone());
         let local = self.host_id == "local";
         let settings = settings_snapshot(cx);
+        let revision = cx.global::<State>().account_revision;
         let task = cx.spawn(async move |this, cx| -> Result<()> {
             let limits = bridge
                 .request::<_, Limits>("account/rateLimits/read", json!({}))
                 .await
                 .ok();
+            // Reuse the banner request. Do not fetch billing or start a polling timer.
+            if let Some(snapshot) = limits.as_ref() {
+                cx.update(|cx| cx.update_global::<State, _>(|state, _| {
+                    if revision == state.account_revision && !matches!(state.limits, Load::Ready(_)) {
+                        state.limits = Load::Ready(Arc::new(snapshot.clone()));
+                    }
+                }));
+            }
             let account = cx
                 .background_executor()
                 .spawn(async move { host.identity().map(|identity| identity.account_id) })

@@ -105,9 +105,22 @@ fn serve() -> io::Result<()> {
     let policy = plugins::apply(&mut command);
     background::apply(&mut command);
     if let Some((node, entry)) = kiro::cached_server() {
+        let (exe, args) = if env::var_os("CODEX_LITE_EAGER_KIRO").is_some() {
+            (node, json!([entry]))
+        } else {
+            let exe = env::current_exe()?;
+            let mut args = vec![json!("--kiro-stdio"), json!(node), json!(entry)];
+            // Only builds explicitly packaged with the AOT runtime use it.
+            let aot = exe.with_file_name("kiro-mcp-server-0.1.1-aot.exe");
+            if option_env!("CODEX_LITE_BUNDLE_KIRO") == Some("1")
+                && env::var_os("CODEX_LITE_NO_KIRO_AOT").is_none() && aot.is_file() {
+                args.push(json!(aot));
+            }
+            (exe, Value::Array(args))
+        };
         for (name, value) in [
-            ("command", json!(node)),
-            ("args", json!([entry])),
+            ("command", json!(exe)),
+            ("args", args),
             ("startup_timeout_sec", json!(45)),
         ] {
             command
@@ -142,13 +155,17 @@ fn serve() -> io::Result<()> {
     tx.send(init).unwrap();
     let mut broker = relay::Hub::new(tx);
     broker.plugins = policy;
+    let (wake, events) = mpsc::sync_channel(1);
+    broker.idle.supervise(wake);
     let state = Arc::new(Mutex::new(broker));
     let hub = state.clone();
     thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
             hub.lock().unwrap().line(line);
         }
-        hub.lock().unwrap().ending = true;
+        let mut state = hub.lock().unwrap();
+        state.ending = true;
+        state.idle.wake();
     });
     let hub = state.clone();
     thread::spawn(move || {
@@ -164,13 +181,21 @@ fn serve() -> io::Result<()> {
         }
     });
     loop {
-        thread::sleep(Duration::from_millis(250));
-        let check = state.lock().unwrap().due_release();
-        if let Some(c) = check {
-            idle::check(state.clone(), c);
-        }
-        if state.lock().unwrap().ending || child.try_wait()?.is_some() {
+        // The stdout reader signals EOF. Explicit quit and earlier deadlines use the same
+        // bounded channel, including notifications arriving between unlock and recv.
+        let mut hub = state.lock().unwrap();
+        if hub.ending || child.try_wait()?.is_some() {
             break;
+        }
+        let check = hub.due_release();
+        let sleep = hub.idle.sleep_for();
+        drop(hub);
+        if let Some(check) = check {
+            idle::check(state.clone(), check);
+        }
+        match sleep {
+            Some(delay) => { let _ = events.recv_timeout(delay); }
+            None => { if events.recv().is_err() { break; } }
         }
     }
     // Only this process tree is part of the job. Leave other Codex processes alone.
@@ -295,6 +320,11 @@ fn only_bounded_startup_reads_can_wait_for_initialize() {
 
 fn main() -> io::Result<()> {
     let a: Vec<_> = env::args().collect();
+    if let [_, mode, node, entry, rest @ ..] = a.as_slice()
+        && mode == "--kiro-stdio" && rest.len() <= 1
+    {
+        return kiro::stdio(node, entry, rest.first().map(String::as_str));
+    }
     if a.get(1).is_some_and(|v| v == "version") {
         let engine = engine::choose()?;
         println!("{}", engine.display());

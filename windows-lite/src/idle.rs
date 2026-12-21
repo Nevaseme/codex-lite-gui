@@ -22,7 +22,7 @@ pub struct Idle {
     realtime: HashSet<String>,
     schedule: HashMap<String, Instant>,
     pending: Option<Check>,
-    earliest: Option<Instant>,
+    supervisor: Option<std::sync::mpsc::SyncSender<()>>,
     next: u64,
 }
 impl Default for Idle {
@@ -37,7 +37,7 @@ impl Default for Idle {
             realtime: HashSet::new(),
             schedule: HashMap::new(),
             pending: None,
-            earliest: None,
+            supervisor: None,
             next: 0,
         }
     }
@@ -114,9 +114,30 @@ impl Idle {
             self.schedule_at(id, Instant::now() + self.delay);
         }
     }
+    pub fn supervise(&mut self, sender: std::sync::mpsc::SyncSender<()>) {
+        self.supervisor = Some(sender);
+    }
+    pub fn wake(&self) {
+        // One signal suffices. Recompute all deadlines while holding the hub lock.
+        if let Some(wake) = &self.supervisor {
+            let _ = wake.try_send(());
+        }
+    }
+    pub fn sleep_for(&self) -> Option<Duration> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let due = self.schedule.values().min()?;
+        // Retry only an expired but busy deadline. Never spin on a connected remote peer.
+        let wait = due.saturating_duration_since(Instant::now());
+        Some(if wait.is_zero() { Duration::from_secs(2) } else { wait })
+    }
     fn schedule_at(&mut self, id: &str, due: Instant) {
-        self.schedule.insert(id.into(), due);
-        self.earliest = Some(self.earliest.map_or(due, |t| t.min(due)));
+        let previous = self.schedule.insert(id.into(), due);
+        // Repeated keystrokes can postpone an existing timer without waking the supervisor.
+        if previous.is_none_or(|old| due < old) {
+            self.wake();
+        }
     }
     #[cfg(test)]
     pub(crate) fn expire_for_test(&mut self, id: &str) {
@@ -135,19 +156,12 @@ impl Idle {
             return None;
         }
         let now = Instant::now();
-        // The supervisor wakes four times per second. Only scan the
-        // scheduled conversations when the earliest deadline is reached.
-        if self.earliest.is_some_and(|t| now < t) {
-            return None;
-        }
         let (id, due) = self.schedule.iter()
             .filter(|(id, _)| !active(id))
             .min_by_key(|(_, due)| **due)?;
         if now < *due {
-            self.earliest = Some(*due);
             return None;
         }
-        self.earliest = None;
         let id = id.clone();
         self.begin(id, None)
     }
@@ -176,6 +190,7 @@ impl Idle {
     pub fn finish(&mut self, c: &Check, ok: bool) -> bool {
         let valid = self.current(&c.thread, c.ticket);
         self.pending = None;
+        self.wake();
         if valid && !ok && c.manual.is_none() {
             self.schedule_at(
                 &c.thread,
@@ -317,6 +332,40 @@ mod tests {
         s.closed(ID);
         s.rejected(ID);
         assert!(s.schedule.is_empty());
+    }
+
+    #[test]
+    fn no_lost_wakeup_on_signal_before_wait_or_overlapping_edits() {
+        let mut s = Idle::default();
+        let (tx,rx) = std::sync::mpsc::sync_channel(1);
+        s.supervise(tx);
+        s.editing(ID);
+        s.editing(ID);
+        rx.try_recv().unwrap();
+        s.editing(ID);
+        assert!(rx.try_recv().is_err());
+        s.expire_for_test(ID);
+        rx.try_recv().unwrap();
+        assert!(s.sleep_for().unwrap() >= Duration::from_secs(1));
+        let check = s.due().unwrap();
+        assert!(s.finish(&check,true));
+        rx.try_recv().unwrap();
+    }
+
+    #[test]
+    fn sleep_until_next_unblocked_release() {
+        let mut s = Idle::default();
+        assert_eq!(s.sleep_for(), None);
+        s.schedule_at(ID, Instant::now() + Duration::from_secs(90));
+        assert!(s.sleep_for().unwrap() >= Duration::from_secs(89));
+        s.schedule_at(ID, Instant::now());
+        let c = s.due().unwrap();
+        assert_eq!(s.sleep_for(),None);
+        assert!(s.finish(&c, true));
+        assert_eq!(s.sleep_for(),None);
+        s.editing(ID);
+        s.closed(ID);
+        assert_eq!(s.sleep_for(),None);
     }
 
     #[test]

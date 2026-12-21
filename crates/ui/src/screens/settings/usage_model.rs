@@ -51,6 +51,32 @@ pub struct Window {
     pub resets_at: Option<i64>,
 }
 
+/// Use the account-wide window or the explicitly identified Codex bucket only.
+pub fn remaining_label(limits: &Limits, ja: bool) -> Option<String> {
+    let limit = &limits.rate_limits;
+    let limit = if limit.primary.is_none() && limit.secondary.is_none() {
+        limits.rate_limits_by_limit_id.get("codex")?
+    } else {
+        limit
+    };
+    let mut labels = vec![];
+    for w in limit.primary.iter().chain(&limit.secondary) {
+        let title = match (w.label(),ja) {
+            ("5-hour limit",true) => "5時間",
+            ("5-hour limit",false) => "5h",
+            ("Weekly limit",true) => "週間",
+            ("Weekly limit",false) => "Week",
+            ("Daily usage limit",true) => "日次",
+            ("Daily usage limit",false) => "Day",
+            ("Monthly usage limit",true) => "月間",
+            ("Monthly usage limit",false) => "Month",
+            _ => "",
+        };
+        labels.push(format!("{title} {:.0}%",w.remaining()).trim().to_owned());
+    }
+    (!labels.is_empty()).then(|| labels.join("  ·  "))
+}
+
 impl Window {
     pub fn remaining(&self) -> f64 {
         (100. - self.used_percent).clamp(0., 100.)

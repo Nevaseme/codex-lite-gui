@@ -174,6 +174,8 @@ pub struct HomeMain {
     pub windows_sandbox_setup_pending: bool,
     /// The ChatGPT or Work headline; `None` shows the Codex hero.
     pub headline: Option<&'static str>,
+    // Separate Home drafts (including attachments and undo) for local and cloud messages.
+    other_draft: crate::composer::Draft,
     pub picker: Option<Picker>,
     /// Where each [`Picker`] trigger was last laid out.
     picker_bounds: [Bounds<Pixels>; 2],
@@ -207,6 +209,7 @@ impl HomeMain {
             windows_sandbox_setup_needed: false,
             windows_sandbox_setup_pending: false,
             headline: None,
+            other_draft: Default::default(),
             picker: None,
             picker_bounds: Default::default(),
             account_error: false,
@@ -244,6 +247,12 @@ impl HomeMain {
             "Work" => (Some(WORK_HEADLINE), "Work with ChatGPT"),
             _ => (None, "Do anything"),
         };
+        if self.headline.is_some() != headline.is_some() {
+            let next = std::mem::take(&mut self.other_draft);
+            self.other_draft = self.composer.update(cx, |c,cx| c.swap_draft(next, cx));
+            self.location.open = false;
+            self.picker = None;
+        }
         self.headline = headline;
         self.close_work_menus();
         let chat = placeholder == "Ask ChatGPT";
@@ -1882,10 +1891,10 @@ impl Render for HomeMain {
             .flex()
             .flex_col()
             .when(!chat, |column| column.pt(px(8.)).child(div().h(px(8.))))
-            .when(self.beacon || self.banner.is_some(), |column| {
+            .when(!chat && (self.beacon || self.banner.is_some()), |column| {
                 column.child(self.beacon(&t, window, cx))
             })
-            .when(self.windows_sandbox_setup_needed, |column| {
+            .when(!chat && self.windows_sandbox_setup_needed, |column| {
                 column.child(self.windows_sandbox_banner(&t, window, cx))
             })
             // The Chat and Work homes have no `Work in` row above the composer.

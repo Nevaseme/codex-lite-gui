@@ -5,6 +5,8 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
 };
+mod discovery;
+pub use discovery::stdio;
 const PACKAGE: &str = "@sohampatwardhan/kiro-mcp-server";
 const VERSION: &str = "0.1.1";
 fn pinned(config: &str) -> Option<PathBuf> {
