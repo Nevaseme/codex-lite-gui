@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -14,6 +14,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class ProjectPoint {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr w, ref Point p);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     public static int FromScreen(IntPtr w, int x, int y) {
@@ -228,7 +229,22 @@ try{
                     if(!$btn){throw 'No transfer button'}
                     if($btn.Current.ClassName -ne 'CCPushButton' -or !$btn.Current.NativeWindowHandle){throw 'Expected a Windows TaskDialog button'}
                     if(![WindowSmoke]::PostMessage([IntPtr]$btn.Current.NativeWindowHandle,0xF5,0,0)){throw 'Could not click the test button'}
-                    Start-Sleep -Milliseconds 1300
+                    if($selection -eq 'キャンセル'){
+                        Start-Sleep -Milliseconds 1300
+                        return
+                    }
+                    # Under load a cold thread/start can outlast a fixed sleep.
+                    # Wait for the destination fixture to verify the actual input.
+                    for($i=0;$i -lt 50;$i++){
+                        Start-Sleep -Milliseconds 200
+                        if($provider -eq 'Gemini'){
+                            if((Get-Content $env:LITE_ACP_LOG -Raw) -match 'codex-to-gemini'){return}
+                        }elseif(Test-Path -LiteralPath $env:LITE_MODELS){
+                            $expected=if($selection -eq '今回の入力だけ'){'draft-only'}else{'gemini-to-codex'}
+                            if((Get-Content $env:LITE_MODELS -Raw) -eq $expected){return}
+                        }
+                    }
+                    throw "No verified handoff to $provider"
                 }
                 if(!$AgentOnly -and (Test-Path $env:LITE_ACP_LOG)){throw 'Antigravity loaded before picker'}
                 Select-Model 'Gemini Hydrogen'
@@ -239,6 +255,39 @@ try{
                 if($events -notmatch 'config gemini-4-hydrogen (low|medium)' -or $events -notmatch 'answered'){throw "Missing configuration or response $events"}
                 $null=Get-TestRect '^モデル：Gemini Hydrogen$'
                 Write-Host 'Verified Gemini Hydrogen and effort with streaming reply'
+                if($ResumeTest){
+                    Start-Sleep -Milliseconds 600
+                    Close-LayoutWindow
+                    $index="$env:LOCALAPPDATA/CodexLite/Gemini/session_index.jsonl"
+                    $row=Get-Content -LiteralPath $index -Raw|ConvertFrom-Json
+                    if($row.model -ne 'gemini-4-hydrogen' -or $row.reasoningEffort -notin 'medium','low' -or $row.turns.Count){throw 'Invalid index'}
+                    $cycle++
+                    Open-LayoutWindow
+                    $before=Get-Content $env:LITE_ACP_LOG -Raw
+                    if($before -match 'loaded' -or (!$AgentOnly -and $before -ne $events)){throw 'Session started before selection'}
+                    # This fixture has one recent conversation. The text row is
+                    # painted by GPUI, so anchor the click to its section header.
+                    $header=Get-TestRect '^(最近のチャット|Recent chats)$'
+                    $x=$header.X+[Math]::Min(80,$header.Width/2)
+                    $y=$header.Y+$header.Height/2+34*[ProjectPoint]::GetDpiForWindow($hwnd)/96
+                    Send-TestMouse 0x200 0 $x $y
+                    Send-TestMouse 0x201 1 $x $y
+                    Send-TestMouse 0x202 0 $x $y
+                    Start-Sleep -Milliseconds 500
+                    $null=Get-TestRect '^モデル：Gemini Hydrogen$'
+                    $after=Get-Content $env:LITE_ACP_LOG -Raw
+                    if($after -notmatch 'loaded' -or ($after -split 'answered').Length -ne 2){throw "Unexpected replay $after"}
+                    Send-ModelText 'Repeat your previous reply only. No tools.'
+                    for($i=0;$i -lt 100;$i++){
+                        Start-Sleep -Milliseconds 300
+                        $after=Get-Content $env:LITE_ACP_LOG -Raw
+                        if(($after -split 'answered').Length -ge 3){break}
+                    }
+                    $level=$row.reasoningEffort
+                    if($after -notmatch "(?s)loaded.*config gemini-4-hydrogen $level.*continued.*answered"){throw "Failed to continue $after"}
+                    Write-Host "Verified restart, lazy load, same session, restored Hydrogen $level and follow-up reply"
+                    return
+                }
                 if($AgentOnly -or $SinglePrompt){return}
                 Select-Model 'Test Model'
                 Send-ModelText 'BACK_TO_CODEX'

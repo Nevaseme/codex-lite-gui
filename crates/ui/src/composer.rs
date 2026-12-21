@@ -1861,6 +1861,23 @@ impl Composer {
             prefixed=format!("agy:{model}");
             &prefixed
         }else{model};
+        // A restored conversation may be opened before the model picker.
+        // Use its recorded model immediately, then refresh choices on demand.
+        if let Some(slug) = model.strip_prefix("agy:gemini-")
+            && !self.models.iter().any(|m| m.id == model)
+        {
+            let label = match slug {
+                "4-hydrogen" => "Gemini Hydrogen".to_owned(),
+                "helium" => "Gemini Helium".to_owned(),
+                other => format!("Gemini {other}"),
+            };
+            self.models.push(ModelOption {
+                id: model.to_owned(),
+                label: label.into(),
+                efforts: vec![effort.to_owned()],
+                images: false,
+            });
+        }
         if let Some(index) = self.models.iter().position(|option| option.id == model) {
             self.model = index;
             self.effort = Some(effort.into());
@@ -1945,7 +1962,10 @@ impl Composer {
     fn sync_gemini(&mut self){
         if let Some(rows)=self.bridge.as_ref().and_then(|b|b.gemini_models()){
             for row in rows {
-                if !self.models.iter().any(|m|m.id==row.id){
+                if let Some(m) = self.models.iter_mut().find(|m|m.id == row.id) {
+                    m.label = row.label.into();
+                    m.efforts = row.efforts;
+                } else {
                     self.models.push(ModelOption{id:row.id,label:row.label.into(),efforts:row.efforts,images:false});
                 }
             }

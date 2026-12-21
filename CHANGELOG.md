@@ -6,6 +6,21 @@ Each release has a section below; `tools/version.sh MAJOR.MINOR.PATCH` adds it.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
+### Windows 版 Codex Lite
+- Gemini の会話を終了後もサイドバーから開き、同じ会話に続けて送れるようにしました。作業フォルダーを指定して、以前の会話を取り込めます。
+- 一覧に必要な情報だけを PC に記録し、本文は選んだときに Antigravity から取得します。前回のモデルと推論強度を再確認し、確認できなければ送信を止めます。
+- モデル欄から Codex と Gemini を切り替えられます。送信先を変えるときは、過去のテキストを引き継ぐか、今回の入力だけを渡すかを選べます。
+- GitHub のタグとアプリ内のバージョン表記を統一しました。PC では同じ場所から起動できます。
+
+### Windows 11 x64 での確認
+- 実際の Antigravity CLI で Gemini Hydrogen（低）のテスト会話を作成し、Lite を終了してから同じ会話を開きました。前の回答を繰り返すように依頼すると、同じ会話 ID で元の回答が返りました。
+- 模擬環境で Gemini 専用起動時の再開、Codex との双方向の引き継ぎ、キャンセル、履歴を含めない送信を確認しました。
+- 同じホーム画面で GUI とセッション管理の専用常駐メモリ合計を各2回測定しました。平均は v0.1.5（4a3d6ed）で 49.83 MiB、v0.2.0 で 49.82 MiB でした。ウィンドウ検出まではそれぞれ平均 523 ms、461 ms でした。サンプルが少なく、起動速度の改善を判断するには不十分です。CLI の推論中や会話表示中の値は含みません。
+
+## Upstream GPUI changes before the Windows fork
+
 ### Added
 - Settings ▸ Agreements for ChatGPT for Healthcare workspaces: view the OpenAI Services Agreement, and agree to the Business Associate Agreement in a HIPAA-eligible workspace. Settings ▸ Account shows the Medical credentials form (NPI, degree, license state and number, CME eligibility) when the account has a CME profile (#1056).
 - Settings ▸ Cloud computer: view and delete the cloud browser's saved cookies by site or host, clear all of them, and delete its passkeys. Open it with `codex://settings/cloud-computer`; the settings list still hides it, as in the original (#1053).

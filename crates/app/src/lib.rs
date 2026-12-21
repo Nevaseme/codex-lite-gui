@@ -5832,7 +5832,9 @@ impl Root {
             let daybreak = thread.daybreak_enabled.unwrap_or(false);
             self.thread_composer
                 .update(cx, |c, cx| c.set_daybreak(daybreak, cx));
-            if gemini && let Some(model)=thread.model.as_deref() {
+            if (gemini || (self.bridge.is_acp() && self.bridge.gemini_models().is_some()))
+                && let Some(model) = thread.model.as_deref()
+            {
                 self.thread_composer.update(cx,|c,cx|{
                     c.set_model_and_effort(model,thread.reasoning_effort.as_deref().unwrap_or("medium"),cx);
                 });
@@ -9001,6 +9003,9 @@ impl Root {
                 "thread/unarchived" => {
                     self.refresh_threads(cx);
                     self.refresh_automation_unreads(cx);
+                }
+                "lite/geminiHistoryWarning" => {
+                    self.toast(Toast::danger("Gemini の履歴一覧を保存できませんでした。保存先を確認してください"), cx);
                 }
                 "thread/started" if params["thread"]["ephemeral"] != true => {
                     if let Ok(n) = serde_json::from_value::<ThreadStartedNotification>(params) {

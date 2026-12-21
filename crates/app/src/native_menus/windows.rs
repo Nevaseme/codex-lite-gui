@@ -49,6 +49,11 @@ pub(super) fn attach(root: Div, thread: bool) -> Div {
                     "Open folder in Antigravity…",
                     Box::new(crate::windows::OpenAntigravity),
                 ),
+                (
+                    "Gemini の履歴を読み込む…",
+                    "Import Gemini history…",
+                    Box::new(crate::windows::ImportGemini),
+                ),
                 ("設定…", "Settings…", Box::new(OpenSettings)),
                 ("ウィンドウを閉じる", "Close window", Box::new(CloseWindow)),
             ],
@@ -152,7 +157,7 @@ pub(super) fn attach(root: Div, thread: bool) -> Div {
                     "System status",
                     Box::new(OpenSystemStatus),
                 ),
-                ("このアプリについて", "About", Box::new(ShowAbout)),
+                (concat!("Codex Lite について  v", env!("CARGO_PKG_VERSION")), "About", Box::new(ShowAbout)),
             ],
         );
     })

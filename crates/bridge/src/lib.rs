@@ -22,6 +22,7 @@ pub use api::{
 };
 mod acp;
 pub mod gemini;
+mod gemini_history;
 mod automation;
 pub use automation::AutomationTurn;
 mod cloud;
@@ -107,6 +108,7 @@ impl Drop for PendingRequest<'_> {
 
 /// Where a [`Bridge`] sends the client's requests, notifications and answers.
 trait Backend: Send {
+    fn enable_history(&mut self, _history: gemini_history::History) {}
     fn send(&mut self, msg: Value) -> Result<()>;
 }
 
@@ -633,6 +635,9 @@ impl Bridge {
             }
             list.data.extend(other.data);
             list.data.sort_by_key(|t|std::cmp::Reverse(t.updated_at));
+        }
+        if let Some(history) = self.gemini.as_ref().and_then(|g|g.history.as_ref()) {
+            history.merge(&mut list.data, self.acp);
         }
         Ok(list)
     }

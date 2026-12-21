@@ -62,6 +62,7 @@ fn parse_models(output: &str) -> Vec<Choice> {
 
 pub(super) struct Gemini {
     exe: PathBuf,
+    pub(super) history: Option<gemini_history::History>,
     cached: Mutex<Vec<Choice>>,
     child: Mutex<Option<Arc<Bridge>>>,
     start: async_lock::Mutex<()>,
@@ -79,7 +80,7 @@ fn command(exe: &Path) -> Command {
     cmd
 }
 
-fn prefix(id: &mut Value) {
+pub(super) fn prefix(id: &mut Value) {
     if let Some(raw) = id.as_str() {
         *id = format!("agy:{raw}").into();
     }
@@ -106,7 +107,14 @@ fn confirmed(reply: &Value, key: &str, expected: &str) -> bool {
 impl Bridge {
     pub fn enable_gemini(&mut self, exe: PathBuf) {
         if exe.is_absolute() && exe.is_file() {
+            let history = gemini_history::History::local();
+            if self.acp
+                && let Some(h) = &history
+            {
+                self.backend.lock().enable_history(h.clone());
+            }
             self.gemini = Some(Box::new(Gemini {
+                history,
                 exe,
                 cached: Default::default(),
                 child: Default::default(),
@@ -170,6 +178,9 @@ impl Bridge {
         let mut cmd = command(&g.exe);
         cmd.arg("acp");
         let (child, events) = Bridge::spawn_acp(cmd)?;
+        if let Some(h) = &g.history {
+            child.backend.lock().enable_history(h.clone());
+        }
         let sink = Sink {
             pending: self.pending.clone(),
             events: self.event_subscribers.clone(),
@@ -193,6 +204,64 @@ impl Bridge {
         let child = Arc::new(child);
         *g.child.lock() = Some(child.clone());
         Ok(child)
+    }
+
+    /// Only on an explicit folder selection. Keep existing model/effort choices.
+    pub async fn import_gemini(&self, dir: &Path) -> Result<usize> {
+        let g = self
+            .gemini
+            .as_ref()
+            .context("Antigravity CLI がありません")?;
+        let index = g
+            .history
+            .as_ref()
+            .context("Gemini の履歴フォルダーを利用できません")?;
+        let live = if self.acp {
+            None
+        } else {
+            Some(self.start_gemini(g).await?)
+        };
+        let child = live.as_deref().unwrap_or(self);
+        let mut params = json!({"cwd":dir});
+        let mut records = vec![];
+        let mut cursors = std::collections::HashSet::new();
+        loop {
+            let result: Value = child.request_inner("lite/list", &params).await?;
+            let rows = result["sessions"]
+                .as_array()
+                .context("Gemini の一覧を取得できませんでした")?;
+            for row in rows {
+                let Some(cwd) = row["cwd"].as_str() else {
+                    continue;
+                };
+                if Path::new(cwd) != dir
+                    && !(cfg!(windows)
+                        && cwd
+                            .replace('/', "\\")
+                            .eq_ignore_ascii_case(&dir.to_string_lossy().replace('/', "\\")))
+                {
+                    continue;
+                }
+                let updated = row["updatedAt"]
+                    .as_str()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map_or(0, |v| v.timestamp());
+                let title = row["title"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Gemini");
+                records.push(json!({"id":row["sessionId"],"cwd":dir,"preview":title,"updatedAt":updated,"createdAt":updated}));
+            }
+            let Some(cursor) = result["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+                break;
+            };
+            anyhow::ensure!(
+                cursors.insert(cursor.to_owned()),
+                "Gemini の一覧取得が進みません"
+            );
+            params["cursor"] = cursor.into();
+        }
+        index.save(&records, true)
     }
 
     pub(super) fn gemini_child(&self) -> Option<Arc<Bridge>> {
@@ -229,6 +298,8 @@ impl Bridge {
         }
         let live = if self.acp {
             None
+        } else if matches!(method, "thread/read" | "thread/resume") {
+            Some(self.start_gemini(g).await?)
         } else {
             Some(
                 self.gemini_child()

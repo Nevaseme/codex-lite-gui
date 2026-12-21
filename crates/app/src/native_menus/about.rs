@@ -27,7 +27,7 @@ pub(super) fn open(cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("About Codex".into()),
+                title: Some("Codex Lite について".into()),
                 appears_transparent: false,
                 ..Default::default()
             }),
@@ -88,13 +88,13 @@ impl Render for About {
                     .text_size(px(17.))
                     .line_height(px(21.25))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Codex"),
+                    .child("Codex Lite"),
             )
             .child(div().w_full().text_color(muted).child(concat!(
-                "Powered by Codex & GPUI\nVersion ",
+                "v",
                 env!("CARGO_PKG_VERSION")
             )))
-            .child(div().mt(px(14.)).text_color(muted).child("© OpenAI"))
+            .child(div().mt(px(14.)).text_color(muted).child("非公式 Windows クライアント"))
     }
 }
 

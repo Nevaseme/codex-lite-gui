@@ -54,7 +54,10 @@ try{
     Copy-Item -LiteralPath "$root\vendor\gpui_windows\LICENSE-APACHE" -Destination $release
     if($KiroAot){Copy-Item -LiteralPath $runtime -Destination "$release/kiro-mcp-server-0.1.1-aot.exe"}
     Copy-Item -LiteralPath "$PSScriptRoot/src/kiro/LICENSE" -Destination "$release/LICENSE-kiro-mcp-server"
-    $allowed=@('codex-lite-gui.exe','codex-session.exe','windows-background-lite.exe','kiro-mcp-server-0.1.1-aot.exe','LICENSE','LICENSE-APACHE','LICENSE-kiro-mcp-server','LICENSE-Bun.md','Mobile.ps1','Agent.ps1','Measure.ps1','README.md')
+    $version=(Select-String -LiteralPath "$root/Cargo.toml" -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"$').Matches
+    if($version.Count -ne 1){throw 'Missing or ambiguous workspace version'}
+    Set-Content -LiteralPath "$release/VERSION" -Value $version[0].Groups[1].Value -Encoding ascii
+    $allowed=@('VERSION','codex-lite-gui.exe','codex-session.exe','windows-background-lite.exe','kiro-mcp-server-0.1.1-aot.exe','LICENSE','LICENSE-APACHE','LICENSE-kiro-mcp-server','LICENSE-Bun.md','Mobile.ps1','Agent.ps1','Measure.ps1','README.md')
     $files=Get-ChildItem -LiteralPath $release -Force |Where-Object Name -ne 'SHA256SUMS'|Sort-Object Name
     $manifest=foreach($file in $files){
         if($file.Name -notin $allowed -or $file.LinkType -or $file.PSIsContainer){throw "Unmanaged build output: $($file.Name)"}

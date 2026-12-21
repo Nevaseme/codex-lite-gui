@@ -146,7 +146,7 @@ pub fn configure_command(command: &mut Command) -> Result<()> {
 }
 
 pub fn build_info() -> serde_json::Value {
-    json!({"qa": ENABLED, "revision": REVISION})
+    json!({"version": env!("CARGO_PKG_VERSION"), "qa": ENABLED, "revision": REVISION})
 }
 
 pub fn monitor(handle: gpui::WindowHandle<crate::Root>, cx: &gpui::App) {

@@ -31,7 +31,7 @@ fn main() {
             "initialize" => {
                 assert_eq!(r["params"]["protocolVersion"], 1);
                 writeln!(log, "initialized").unwrap();
-                json!({"protocolVersion":1,"agentInfo":{"name":"qa-agent","version":"1"},"agentCapabilities":{}})
+                json!({"protocolVersion":1,"agentInfo":{"name":"qa-agent","version":"1"},"agentCapabilities":{"loadSession":true}})
             }
             "session/new" => {
                 let path = std::path::Path::new(r["params"]["cwd"].as_str().unwrap());
@@ -43,6 +43,37 @@ fn main() {
                 turns += 1;
                 session = format!("fixture-{turns}");
                 json!({"sessionId":session})
+            }
+            "session/load" => {
+                let p = &r["params"];
+                assert_eq!(p["sessionId"], "fixture-1");
+                assert_eq!(p["mcpServers"], json!([]));
+                assert_eq!(
+                    std::path::Path::new(p["cwd"].as_str().unwrap())
+                        .canonicalize()
+                        .unwrap(),
+                    std::env::current_dir().unwrap().canonicalize().unwrap()
+                );
+                session = "fixture-1".into();
+                for (kind, text) in [
+                    (
+                        "user_message_chunk",
+                        "Reply with LITE_ACP_OK only. No tools.",
+                    ),
+                    ("agent_message_chunk", "LITE_ACP_OK"),
+                ] {
+                    println!(
+                        "{}",
+                        json!({"jsonrpc":"2.0","method":"session/update","params":{
+                        "sessionId":session,"update":{"sessionUpdate":kind,
+                        "content":{"type":"text","text":text}}}})
+                    );
+                }
+                writeln!(log, "loaded").unwrap();
+                // The real agent may return defaults instead of the previous selection.
+                model = "gemini-helium".into();
+                json!({"sessionId":session,"configOptions":[{"id":"model","currentValue":model},
+                        {"id":"thought_level","currentValue":level}]})
             }
             "session/set_config_option" => {
                 let p = &r["params"];
@@ -58,7 +89,12 @@ fn main() {
             "session/prompt" => {
                 assert_eq!(r["params"]["sessionId"], session);
                 let body = r["params"]["prompt"][0]["text"].as_str().unwrap();
-                if body.ends_with("ROUNDTRIP") {
+                if body == "Repeat your previous reply only. No tools." {
+                    assert_eq!(session, "fixture-1");
+                    assert_eq!(model, "gemini-4-hydrogen");
+                    assert!(matches!(level.as_str(), "medium" | "low"));
+                    writeln!(log, "continued").unwrap();
+                } else if body.ends_with("ROUNDTRIP") {
                     assert!(body.contains("CODEX_ANSWER") && body.contains("LITE_ACP_OK"));
                     assert!(!body.contains("HIDDEN_MARKER"));
                     writeln!(log, "codex-to-gemini").unwrap();

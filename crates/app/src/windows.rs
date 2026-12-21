@@ -723,7 +723,7 @@ fn remember_bounds(window: &Window, cx: &mut App) {
     }
 }
 
-actions!(windows, [OpenThreadWindow, NewWindow, OpenAntigravity]);
+actions!(windows, [OpenThreadWindow, NewWindow, OpenAntigravity, ImportGemini]);
 
 pub(crate) fn bind_root(window: &mut Window, cx: &mut Context<Root>) {
     cx.observe_window_activation(window, |root, window, cx| {
@@ -744,6 +744,32 @@ pub(crate) fn actions(root: Div, cx: &mut Context<Root>) -> Div {
                 cx,
             );
         }
+    }))
+    .on_action(cx.listener(|_, _: &ImportGemini, _, cx| {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            use ui::toast::Toast;
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(dir) = paths.first() else { return };
+            let Ok(bridge) = this.update(cx, |root, _| root.bridge.clone()) else { return };
+            let result = bridge.import_gemini(dir).await;
+            let _ = this.update(cx, |root, cx| {
+                let toast = match result {
+                    Ok(n) => {
+                        root.refresh_threads(cx);
+                        Toast::info(format!("Gemini の履歴を {n} 件追加しました"))
+                    }
+                    Err(e) => Toast::danger("Gemini の履歴を読み込めませんでした")
+                        .description(format!("{e:#}")),
+                };
+                root.toast(toast, cx);
+            });
+        }).detach();
     }))
     .on_action(cx.listener(|_, _: &OpenAntigravity, _, cx| {
         #[cfg(windows)]

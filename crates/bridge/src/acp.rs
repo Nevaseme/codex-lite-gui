@@ -14,6 +14,7 @@ use anyhow::Result;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use crate::gemini_history::{History, Replay, header};
 use crate::{Backend, Event, Lines, RpcError, Sink};
 
 /// The app's side; the reader thread shares the same state.
@@ -29,6 +30,9 @@ struct State {
     calls: HashMap<i64, Call>,
     /// The sessions of this connection, oldest first.
     sessions: Vec<Session>,
+    history: Option<History>,
+    can_load: bool,
+    replays: HashMap<String, Replay>,
     /// Unanswered `session/request_permission`s by request id (JSON text): session id, options.
     permissions: HashMap<String, (String, Vec<Value>)>,
 }
@@ -37,6 +41,8 @@ enum Call {
     /// The app's `initialize` request id.
     Initialize(i64),
     Config(i64, usize),
+    List(i64),
+    Load(String, i64),
     /// The app's `thread/start` request id and the session's working directory.
     NewSession(i64, String),
     /// The session whose turn the prompt is.
@@ -61,6 +67,9 @@ impl Acp {
             next_id: 1,
             calls: HashMap::new(),
             sessions: Vec::new(),
+            history: None,
+            can_load: false,
+            replays: HashMap::new(),
             permissions: HashMap::new(),
         }));
         let reader = state.clone();
@@ -84,6 +93,9 @@ impl Acp {
 }
 
 impl Backend for Acp {
+    fn enable_history(&mut self, history: History) {
+        self.0.lock().history = Some(history);
+    }
     fn send(&mut self, msg: Value) -> Result<()> {
         let mut state = self.0.lock();
         match (msg["method"].as_str(), msg["id"].as_i64()) {
@@ -138,16 +150,58 @@ impl State {
                 return self.call(Call::NewSession(id, cwd), "session/new", params);
             }
             "lite/config" => match self.index(params["sessionId"].as_str()) {
-                Some(i) if self.sessions[i].started.is_none() =>
-                    return self.call(Call::Config(id,i),"session/set_config_option",params.clone()),
+                Some(i) if self.sessions[i].started.is_none() => {
+                    return self.call(
+                        Call::Config(id, i),
+                        "session/set_config_option",
+                        params.clone(),
+                    );
+                }
                 _ => Err(error("Gemini の応答完了後にもう一度お試しください")),
             },
+            "lite/list" if self.history.is_some() => {
+                return self.call(Call::List(id), "session/list", params.clone());
+            }
             "thread/list" => {
-                let data: Vec<&Value> = self.sessions.iter().rev().map(|s| &s.thread).collect();
+                let data: Vec<Value> = self
+                    .sessions
+                    .iter()
+                    .rev()
+                    .map(|s| {
+                        if self.history.is_some() {
+                            let mut row = header(&s.thread);
+                            row["status"] = s.thread["status"].clone();
+                            row
+                        } else {
+                            s.thread.clone()
+                        }
+                    })
+                    .collect();
                 Ok(json!({ "data": data, "nextCursor": null }))
             }
             "thread/read" | "thread/resume" => match self.index(params["threadId"].as_str()) {
                 Some(i) => Ok(json!({ "thread": self.sessions[i].thread })),
+                None if self.history.is_some() => {
+                    let sid = params["threadId"].as_str().unwrap_or_default();
+                    if !self.can_load {
+                        Err(error("このエージェントは会話の再開に対応していません"))
+                    } else if self.replays.contains_key(sid) {
+                        Err(error("この会話は読み込み中です"))
+                    } else if let Some(row) = self.history.as_ref().unwrap().find(sid)? {
+                        let query = json!({"sessionId":sid,"cwd":row["cwd"],"mcpServers":[]});
+                        self.replays.insert(sid.to_owned(), Replay::new(row));
+                        let started =
+                            self.call(Call::Load(sid.to_owned(), id), "session/load", query);
+                        if started.is_err() {
+                            self.replays.remove(sid);
+                        }
+                        return started;
+                    } else {
+                        Err(error(
+                            "Gemini の履歴がありません。ファイルメニューから履歴を読み込んでください",
+                        ))
+                    }
+                }
                 None => Err(error("Unknown thread for this ACP connection")),
             },
             "turn/start" if params["outputSchema"].is_null() => self.turn_start(params)?,
@@ -204,6 +258,13 @@ impl State {
         thread["status"] = json!({ "type": "active" });
         if let Some(turns) = thread["turns"].as_array_mut() {
             turns.push(turn.clone());
+        }
+        if let Some(h) = &self.history
+            && let Err(err) = h.save(&[header(thread)], false)
+        {
+            eprintln!("Gemini history index: {err}");
+            self.sink
+                .notify("lite/geminiHistoryWarning", json!({"threadId":sid}));
         }
         session.started = Some(now);
         session.message = None;
@@ -298,6 +359,8 @@ impl State {
                             r["protocolVersion"]
                         )));
                     }
+                    self.can_load = r["agentCapabilities"]["loadSession"] == true
+                        || r["agentCapabilities"]["sessionCapabilities"]["load"].is_object();
                     let info = &r["agentInfo"];
                     if let Some(name) = info["name"].as_str() {
                         self.agent = name.to_owned();
@@ -311,18 +374,59 @@ impl State {
                 });
                 self.sink.reply(id, reply);
             }
-            Call::Config(id, i) => {
-                if let Ok(r)=&result {
-                    for opt in r["configOptions"].as_array().into_iter().flatten() {
-                        let key=match opt["id"].as_str() {
-                            Some("model")=>"model",
-                            Some("thought_level")=>"reasoningEffort",
-                            _=>continue,
+            Call::List(id) => self.sink.reply(id, result),
+            Call::Load(sid, id) => {
+                let replay = self.replays.remove(&sid);
+                let reply = result.and_then(|r| {
+                    if r["sessionId"].as_str().is_some_and(|s| s != sid) {
+                        return Err(error("Gemini のセッションが一致しません"));
+                    }
+                    let mut thread = replay
+                        .ok_or_else(|| error("再開データがありません"))?
+                        .thread;
+                    if thread["turns"].as_array().is_none_or(Vec::is_empty) {
+                        return Err(error(
+                            "Gemini が過去の本文を返しませんでした。元の会話は変更していません",
+                        ));
+                    }
+                    for option in r["configOptions"].as_array().into_iter().flatten() {
+                        let key = match option["id"].as_str() {
+                            Some("model") => "model",
+                            Some("thought_level") => "reasoningEffort",
+                            _ => continue,
                         };
-                        self.sessions[i].thread[key]=opt["currentValue"].clone();
+                        if thread[key].is_null() {
+                            thread[key] = option["currentValue"].clone();
+                        }
+                    }
+                    if !thread["model"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with("gemini-"))
+                    {
+                        return Err(error("再開する Gemini モデルを確認できませんでした"));
+                    }
+                    let reply = json!({"thread":thread});
+                    self.sessions.push(Session {
+                        thread,
+                        started: None,
+                        message: None,
+                    });
+                    Ok(reply)
+                });
+                self.sink.reply(id, reply);
+            }
+            Call::Config(id, i) => {
+                if let Ok(r) = &result {
+                    for opt in r["configOptions"].as_array().into_iter().flatten() {
+                        let key = match opt["id"].as_str() {
+                            Some("model") => "model",
+                            Some("thought_level") => "reasoningEffort",
+                            _ => continue,
+                        };
+                        self.sessions[i].thread[key] = opt["currentValue"].clone();
                     }
                 }
-                self.sink.reply(id,result);
+                self.sink.reply(id, result);
             }
             Call::NewSession(id, cwd) => {
                 let reply = result.and_then(|r| {
@@ -405,6 +509,13 @@ impl State {
     /// `session/update` of a running turn: streamed text. A tool call ends the current
     /// agent message; the thread view draws no tool items, so none is kept.
     fn update(&mut self, params: &Value) {
+        if let Some(replay) = params["sessionId"]
+            .as_str()
+            .and_then(|sid| self.replays.get_mut(sid))
+        {
+            replay.update(&params["update"]);
+            return;
+        }
         let Some(i) = self.index(params["sessionId"].as_str()) else {
             return;
         };
@@ -578,6 +689,74 @@ mod tests {
 
     fn result(msg: &Value, result: Value) -> Value {
         json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result })
+    }
+
+    #[test]
+    fn import_is_folder_scoped_paged_and_lazy_and_failed_load_can_retry() {
+        let root = std::env::temp_dir().join(format!("lite-import-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("project");
+        let history = History::fixture(root.clone());
+        let mut attempts = 0;
+        let (mut bridge, _events, _) = connect(move |m| {
+            let p = &m["params"];
+            match m["method"].as_str().unwrap() {
+                "initialize" => vec![result(
+                    m,
+                    json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}),
+                )],
+                "session/list" if p["cursor"].is_null() => vec![result(
+                    m,
+                    json!({
+                    "sessions":[{"sessionId":"s1","cwd":p["cwd"],"title":"first","updatedAt":"2026-12-19T10:00:00Z"},
+                                {"sessionId":"s2","cwd":std::env::temp_dir(),"title":"other project"}],
+                    "nextCursor":"more"}),
+                )],
+                "session/list" => {
+                    assert_eq!(p["cursor"], "more");
+                    vec![result(
+                        m,
+                        json!({"sessions":[{"sessionId":"s1","cwd":p["cwd"]},
+                        {"sessionId":"s3","cwd":p["cwd"],"title":"third"}]}),
+                    )]
+                }
+                "session/load" => {
+                    attempts += 1;
+                    assert_eq!(p["sessionId"], "s1");
+                    if attempts == 1 {
+                        vec![result(m, json!({"sessionId":"s1"}))]
+                    } else {
+                        vec![
+                            chunk("answer"),
+                            result(
+                                m,
+                                json!({"sessionId":"s1","configOptions":[
+                            {"id":"model","currentValue":"gemini-4-hydrogen"},
+                            {"id":"thought_level","currentValue":"low"}]}),
+                            ),
+                        ]
+                    }
+                }
+                method => panic!("unexpected ACP call {method}"),
+            }
+        });
+        bridge.enable_gemini(std::env::current_exe().unwrap());
+        bridge.gemini.as_mut().unwrap().history = Some(history.clone());
+        bridge.backend.lock().enable_history(history);
+        block_on(async {
+            bridge.initialize("test", "0").await.unwrap();
+            assert_eq!(bridge.import_gemini(&dir).await.unwrap(), 2);
+            assert_eq!(bridge.import_gemini(&dir).await.unwrap(), 0);
+            let list = bridge.thread_list().await.unwrap();
+            assert_eq!(list.data.len(), 2);
+            assert_eq!(list.data[0].preview, "first");
+            assert!(list.data.iter().all(|t| t.turns.is_empty() && t.id != "s2"));
+            assert!(bridge.thread_read("s1", true).await.is_err());
+            let t = bridge.thread_read("s1", true).await.unwrap().thread;
+            assert_eq!(t.turns.len(), 1);
+            assert_eq!(t.model.as_deref(), Some("gemini-4-hydrogen"));
+            assert_eq!(bridge.thread_list().await.unwrap().data.len(), 2);
+        });
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn setup(msg: &Value) -> Option<Value> {

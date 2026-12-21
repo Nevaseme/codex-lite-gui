@@ -51,7 +51,13 @@ Get-ChildItem -LiteralPath $source.FullName -File |Copy-Item -Destination $stage
 Test-LiteBundle $stage
 $before=$null
 if(Test-Path -LiteralPath $current){
-    $before=Join-Path $archive ('build-'+(Get-FileHash -LiteralPath "$current/SHA256SUMS").Hash.Substring(0,12))
+    $label='previous'
+    if(Test-Path -LiteralPath "$current/VERSION"){
+        $version=(Get-Content -LiteralPath "$current/VERSION" -Raw).Trim()
+        if($version -match '^[0-9]+\.[0-9]+\.[0-9]+$'){$label="v$version"}
+    }
+    $before=Join-Path $archive $label
+    if(Test-Path -LiteralPath $before){$before=Join-Path $archive "$label-$(Get-Date -Format 'yyyyMMdd-HHmmss')"}
     if(Test-Path -LiteralPath $before){throw "Existing backup: $before"}
     Move-Item -LiteralPath $current -Destination $before
 }
