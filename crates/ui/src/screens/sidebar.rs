@@ -1973,6 +1973,7 @@ fn thread_row(
     focus::ring(
         div()
             .id(group.clone())
+            .aria_label(label.clone())
             .group(group.clone())
             .relative()
             .tab_group()

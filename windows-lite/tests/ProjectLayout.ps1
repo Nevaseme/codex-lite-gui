@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -14,7 +14,6 @@ using System;
 using System.Runtime.InteropServices;
 public static class ProjectPoint {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
-    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr w, ref Point p);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     public static int FromScreen(IntPtr w, int x, int y) {
@@ -30,6 +29,7 @@ public static class ProjectPoint {
 '@
 $root=New-Item -Type Directory -Path (Join-Path $env:TEMP ('lite-layout-'+[guid]::NewGuid().ToString('N').Substring(0,8)))
 # Keep both the socket and the profile separate even if the user's backend is running.
+$env:USERPROFILE=$root.FullName
 $env:LOCALAPPDATA="$root/local"
 $env:APPDATA="$root/app"
 $env:CODEX_HOME="$root/home"
@@ -41,6 +41,27 @@ if($Navigation -in 'Models','Provider','SignedOut'){
     $env:LITE_ACP_LOG="$root/events"
     $null=New-Item -ItemType Directory -Path "$env:LOCALAPPDATA/agy/bin"
     Copy-Item -LiteralPath $AgentFixture -Destination "$env:LOCALAPPDATA/agy/bin/agy.exe"
+}
+if($AutoHistory){
+    if($Navigation -ne 'Models' -or $ResumeTest){throw 'Use -AutoHistory with -Navigation Models only'}
+    @'
+from pathlib import Path
+import json,os,sqlite3
+folder=Path(os.environ["USERPROFILE"])
+base=folder/".gemini/antigravity-cli"
+(base/"conversations").mkdir(parents=True)
+sid="12345678-abcd-4000-8000-123456789abc"
+(base/"conversations"/(sid+".db")).write_bytes(b"never opened")
+with sqlite3.connect(base/"conversation_summaries.db") as db:
+    db.execute("""create table conversation_summaries(conversation_id,workspace_uris,title,preview,
+        last_modified_time,app_data_dir,step_count,nesting_depth,parent_conversation_id)""")
+    db.execute("insert into conversation_summaries values (?,?,?,?,?,?,?,?,?)",
+        (sid,json.dumps([folder.as_uri()]),"Gemini 履歴テスト","", "2026-12-21 07:52:15+00:00",
+         "antigravity-cli",2,0,""))
+'@ | python -B -X utf8 -
+    if($LASTEXITCODE){throw 'Could not create synthetic conversation index'}
+    $summary="$root/.gemini/antigravity-cli/conversation_summaries.db"
+    $summaryHash=(Get-FileHash -LiteralPath $summary).Hash
 }
 if($Navigation -eq 'Controls'){$env:LITE_PERMISSION_PROBE=Join-Path $root 'permission'}
 if($Navigation -eq 'Speed'){$env:LITE_SPEED_PROBE=Join-Path $root 'speed'}
@@ -247,6 +268,26 @@ try{
                     throw "No verified handoff to $provider"
                 }
                 if(!$AgentOnly -and (Test-Path $env:LITE_ACP_LOG)){throw 'Antigravity loaded before picker'}
+                if($AutoHistory){
+                    $idx="$env:LOCALAPPDATA/CodexLite/Gemini/session_index.jsonl"
+                    if(Test-Path -LiteralPath $idx){throw 'Unexpected Lite history before selection'}
+                    Invoke-TestClick '^Gemini 履歴テスト$'
+                    $null=Get-TestRect '^モデル：Gemini Helium$'
+                    $events=Get-Content $env:LITE_ACP_LOG -Raw
+                    if($events -notmatch 'loaded' -or $events -match 'workspace|answered|config'){throw 'Unexpected prompt or session'}
+                    if((Test-Path -LiteralPath $idx) -or (Get-FileHash -LiteralPath $summary).Hash -ne $summaryHash){throw 'Opening a conversation changed the index'}
+                    Select-Model 'Gemini Hydrogen'
+                    Send-ModelText 'Repeat your previous reply only. No tools.'
+                    for($i=0;$i -lt 50;$i++){
+                        Start-Sleep -Milliseconds 200
+                        if((Get-Content $env:LITE_ACP_LOG -Raw) -match '(?s)continued.*answered'){break}
+                    }
+                    if($i -eq 50){throw 'Could not continue the existing native session'}
+                    $row=Get-Content -LiteralPath $idx -Raw | ConvertFrom-Json
+                    if($row.id -ne '12345678-abcd-4000-8000-123456789abc' -or $row.model -ne 'gemini-4-hydrogen'){throw 'Wrong conversation'}
+                    Write-Host 'Verified automatic history, lazy open and continuation without explicit import'
+                    return
+                }
                 Select-Model 'Gemini Hydrogen'
                 if(!$AgentOnly -and ((Get-Content $env:LITE_ACP_LOG -Raw) -match 'initialized|answered')){throw 'Agent connected before send'}
                 Send-ModelText 'Reply with LITE_ACP_OK only. No tools.'
@@ -265,15 +306,7 @@ try{
                     Open-LayoutWindow
                     $before=Get-Content $env:LITE_ACP_LOG -Raw
                     if($before -match 'loaded' -or (!$AgentOnly -and $before -ne $events)){throw 'Session started before selection'}
-                    # This fixture has one recent conversation. The text row is
-                    # painted by GPUI, so anchor the click to its section header.
-                    $header=Get-TestRect '^(最近のチャット|Recent chats)$'
-                    $x=$header.X+[Math]::Min(80,$header.Width/2)
-                    $y=$header.Y+$header.Height/2+34*[ProjectPoint]::GetDpiForWindow($hwnd)/96
-                    Send-TestMouse 0x200 0 $x $y
-                    Send-TestMouse 0x201 1 $x $y
-                    Send-TestMouse 0x202 0 $x $y
-                    Start-Sleep -Milliseconds 500
+                    Invoke-TestClick '^Reply with LITE_ACP_OK'
                     $null=Get-TestRect '^モデル：Gemini Hydrogen$'
                     $after=Get-Content $env:LITE_ACP_LOG -Raw
                     if($after -notmatch 'loaded' -or ($after -split 'answered').Length -ne 2){throw "Unexpected replay $after"}

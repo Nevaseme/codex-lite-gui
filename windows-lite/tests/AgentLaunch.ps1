@@ -8,6 +8,7 @@ $work=New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("lite-acp-"+[guid
 $env:APPDATA="$work/app"
 $env:LOCALAPPDATA="$work/local"
 $env:CODEX_HOME="$work/home"
+$env:USERPROFILE=$work.FullName
 $env:LITE_ACP_LOG="$work/events"
 [void](New-Item -ItemType Directory -Path $env:APPDATA,$env:LOCALAPPDATA,$env:CODEX_HOME,"$work/Agent Test")
 $exe="$work/Agent Test/agy.exe"

@@ -1454,6 +1454,11 @@ impl Root {
                 .initialize("codex-gpui", env!("CARGO_PKG_VERSION"))
                 .await?;
             let acp = bridge.is_acp();
+            // Read local session metadata off the UI thread, alongside startup RPCs.
+            let recents = {
+                let provider = bridge.clone();
+                cx.background_executor().spawn(async move { provider.thread_list().await })
+            };
             let (account, threads, mut catalog, config, skills, profiles, modes) = if acp {
                 // The picker's one row says the agent picks: an empty id sends no model, and
                 // an empty effort shows no effort label.
@@ -1480,7 +1485,7 @@ impl Root {
                 let config = ConfigReadResponse {
                     config: json!({ "model_reasoning_effort": "" }),
                 };
-                (None, bridge.thread_list().await, ModelCatalog { data }, config,
+                (None, recents.await, ModelCatalog { data }, config,
                  Value::Null, Value::Null, Value::Null)
             } else {
                 use futures_lite::future::zip;
@@ -1499,7 +1504,7 @@ impl Root {
                     (account, profiles)
                 };
                 let (((account, profiles), threads), ((catalog, config), (skills, modes))) = zip(
-                    zip(account_and_profiles, bridge.thread_list()),
+                    zip(account_and_profiles, recents),
                     zip(
                         zip(
                             bridge.request::<_, ModelCatalog>("model/list", json!({})),
@@ -9365,7 +9370,8 @@ impl Root {
         }
         let bridge = self.bridge.clone();
         let task = cx.spawn(async move |this, cx| -> Result<()> {
-            let list = bridge.thread_list().await;
+            let list = cx.background_executor()
+                .spawn(async move { bridge.thread_list().await }).await;
             this.update(cx, |this, cx| {
                 if this.signed_out() {
                     return;

@@ -250,7 +250,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -918,11 +918,13 @@ dependencies = [
  "lz4_flex",
  "parking_lot 0.13.0",
  "polling",
+ "rusqlite",
  "rustls",
  "rustls-native-certs",
  "serde",
  "serde_json",
  "tungstenite",
+ "url",
  "uuid",
  "webpki-roots",
 ]
@@ -5279,7 +5281,7 @@ dependencies = [
 
 [[package]]
 name = "parity"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "gpui",
@@ -6964,7 +6966,7 @@ dependencies = [
 
 [[package]]
 name = "shapes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7600,7 +7602,7 @@ dependencies = [
 
 [[package]]
 name = "textsys"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "core-foundation 0.10.1",
@@ -7621,7 +7623,7 @@ dependencies = [
 
 [[package]]
 name = "theme"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "gpui",
@@ -8058,7 +8060,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",

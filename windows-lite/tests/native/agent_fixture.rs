@@ -21,6 +21,7 @@ fn main() {
     }
     let mut model = String::new();
     let mut level = String::from("high");
+    const EXTERNAL: &str = "12345678-abcd-4000-8000-123456789abc";
     let mut session = String::from("fixture");
     let mut turns = 0;
     assert_eq!(args, ["acp"]);
@@ -46,7 +47,7 @@ fn main() {
             }
             "session/load" => {
                 let p = &r["params"];
-                assert_eq!(p["sessionId"], "fixture-1");
+                assert!(p["sessionId"] == "fixture-1" || p["sessionId"] == EXTERNAL);
                 assert_eq!(p["mcpServers"], json!([]));
                 assert_eq!(
                     std::path::Path::new(p["cwd"].as_str().unwrap())
@@ -54,7 +55,7 @@ fn main() {
                         .unwrap(),
                     std::env::current_dir().unwrap().canonicalize().unwrap()
                 );
-                session = "fixture-1".into();
+                session = p["sessionId"].as_str().unwrap().to_owned();
                 for (kind, text) in [
                     (
                         "user_message_chunk",
@@ -90,7 +91,7 @@ fn main() {
                 assert_eq!(r["params"]["sessionId"], session);
                 let body = r["params"]["prompt"][0]["text"].as_str().unwrap();
                 if body == "Repeat your previous reply only. No tools." {
-                    assert_eq!(session, "fixture-1");
+                    assert!(session == "fixture-1" || session == EXTERNAL);
                     assert_eq!(model, "gemini-4-hydrogen");
                     assert!(matches!(level.as_str(), "medium" | "low"));
                     writeln!(log, "continued").unwrap();

@@ -5,7 +5,10 @@ use crate::gemini::prefix;
 use std::fs::{self, File, OpenOptions};
 
 #[derive(Clone)]
-pub(super) struct History(PathBuf);
+pub(super) struct History(PathBuf, Option<catalog::Catalog>);
+
+#[path = "gemini_catalog.rs"]
+mod catalog;
 
 pub(super) fn caption(text: &str) -> String {
     let text = text
@@ -42,13 +45,17 @@ fn valid(row: &Value) -> bool {
 impl History {
     #[cfg(test)]
     pub(super) fn fixture(dir: PathBuf) -> Self {
-        Self(dir)
+        Self(dir, None)
     }
 
     pub(super) fn local() -> Option<Self> {
         let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        let catalog = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|p| cfg!(windows) && p.is_absolute())
+            .map(|p| catalog::Catalog::new(p.join(".gemini/antigravity-cli")));
         root.is_absolute()
-            .then(|| Self(root.join("CodexLite/Gemini")))
+            .then(|| Self(root.join("CodexLite/Gemini"), catalog))
     }
 
     fn path(&self) -> PathBuf {
@@ -73,23 +80,28 @@ impl History {
     }
 
     pub(super) fn find(&self, id: &str) -> std::io::Result<Option<Value>> {
-        Ok(self.rows()?.remove(id))
+        Ok(self
+            .rows()?
+            .remove(id)
+            .or_else(|| self.1.as_ref()?.find(id)))
     }
 
     pub(super) fn merge(&self, items: &mut Vec<Thread>, standalone: bool) {
         let mut present: std::collections::HashSet<String> =
             items.iter().map(|t| t.id.clone()).collect();
-        if let Ok(rows) = self.rows() {
-            for (_, mut row) in rows {
-                if !standalone {
-                    prefix(&mut row["id"]);
-                    prefix(&mut row["model"]);
-                }
-                if let Ok(thread) = serde_json::from_value::<Thread>(row)
-                    && present.insert(thread.id.clone())
-                {
-                    items.push(thread)
-                }
+        let mut rows = self.rows().unwrap_or_default();
+        if let Some(catalog) = &self.1 {
+            catalog.extend(&mut rows);
+        }
+        for (_, mut row) in rows {
+            if !standalone {
+                prefix(&mut row["id"]);
+                prefix(&mut row["model"]);
+            }
+            if let Ok(thread) = serde_json::from_value::<Thread>(row)
+                && present.insert(thread.id.clone())
+            {
+                items.push(thread)
             }
         }
         items.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
@@ -213,7 +225,7 @@ mod tests {
     #[test]
     fn metadata_survives_truncated_tail_and_merges_without_duplicates() {
         let root = std::env::temp_dir().join(format!("lite-history-{}", uuid::Uuid::new_v4()));
-        let h = History(root.clone());
+        let h = History::fixture(root.clone());
         let mut row = sample(&root);
         h.save(&[row.clone()], false).unwrap();
         let saved = fs::read_to_string(h.path()).unwrap();
