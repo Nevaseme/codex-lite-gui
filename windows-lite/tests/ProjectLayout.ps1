@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -35,6 +35,9 @@ $env:APPDATA="$root/app"
 $env:CODEX_HOME="$root/home"
 $env:CODEX_GPUI_CWD=$root.FullName
 $env:CODEX_LITE_TRACE_METHODS='1'
+if($SampleHandoff -or $CompactHandoff){
+    $env:LITE_HANDOFF_PROBE=if(!$SampleHandoff){'overflow'}elseif($CompactHandoff){'compact'}else{'full'}
+}
 if($Navigation -eq 'SignedOut'){$env:LITE_LOGIN_REQUIRED='1'}
 if($Navigation -in 'Models','Provider','SignedOut'){
     $env:LITE_MODELS="$root/models"
@@ -470,13 +473,19 @@ try{
                 Complete-Handoff 'Codex' 'キャンセル'
                 if(Test-Path $env:LITE_MODELS){throw 'Unexpected send after cancellation'}
                 Invoke-TestClick '^(Send|送信)$'
-                Complete-Handoff 'Codex' '履歴も含めて送信'
+                $transfer=if($CompactHandoff){'履歴を絞って送信'}else{'履歴も含めて送信'}
+                Complete-Handoff 'Codex' $transfer
                 if(!(Test-Path $env:LITE_MODELS)){throw 'Missing Gemini history'}
                 Write-Host 'Verified cancel, draft and Gemini to Codex'
                 Select-Model 'Gemini Helium'
                 Send-ModelText 'ROUNDTRIP'
-                Complete-Handoff 'Gemini' '履歴も含めて送信'
+                Complete-Handoff 'Gemini' $transfer
                 if((Get-Content $env:LITE_ACP_LOG -Raw) -notmatch 'codex-to-gemini'){throw 'Missing Codex history'}
+                if($CompactHandoff -or $SampleHandoff){
+                    $match=Select-String -LiteralPath $env:LITE_ACP_LOG -Pattern 'handoff-bytes \d+'
+                    if(!$match){throw 'Transfer did not exercise a large source'}
+                    Write-Host $match.Line
+                }
                 Write-Host 'Verified Codex to Gemini'
                 Select-Model 'Test Model'
                 Send-ModelText 'NEW_ONLY'
@@ -625,6 +634,29 @@ try{
                 Invoke-TestClick '^(設定を開く|Open settings)$'
                 $null=Get-TestRect '^(一般|General)$'
                 if (@(Get-TestElements|Where-Object {$_.Current.Name -match "未対応|Unavailable in Lite|Show predictions|Plain text composer|Confetti cannon|Audio visualizer"}).Count){throw "Unsupported controls exposed"}
+            }
+            Resources {
+                Add-Type -Path "$PSScriptRoot/Footprint.cs"
+                $total='^合計 · 現在 ([0-9.]+) MiB · 最大時 ([0-9.]+) MiB$'
+                foreach($round in 1,2) {
+                    Invoke-TestClick '^(プロフィール|Profile)$'
+                    Invoke-TestClick '^(メモリ使用量|Memory usage)$'
+                    $null=Get-TestRect $total
+                    $null=Get-TestRect '^Lite 画面 · 現在 [1-9][0-9]*\.'
+                    $null=Get-TestRect '^バックエンド · 現在 [0-9]+\.'
+                    if($service.HasExited){throw 'Detached session is no longer running'}
+                    $private=[LiteFootprint]::Sample($service,[IntPtr]::Zero)[0]
+                    $names=@((Get-TestElements)|ForEach-Object {$_.Current.Name})
+                    $lines=@($names|Where-Object {$_ -match ' · 現在 .* MiB · 最大時 .* MiB$'})
+                    if($lines.Count -ne 6) {throw 'Missing memory rows'}
+                    Write-Host ($lines -join ' / ')
+                    if(!(($lines -match '^バックエンド')[0] -match '^バックエンド · 現在 ([0-9.]+) MiB') -or [double]$Matches[1] -le 0 -or [Math]::Abs([double]$Matches[1] - $private) -gt 0.3){throw "Incorrect detached session size, observed $private MiB"}
+                    Write-Host "Session private pages measured separately: $private MiB"
+                    if(!(($lines -match $total)[0] -match $total) -or [double]$Matches[1] -gt [double]$Matches[2]){throw 'Invalid peak'}
+                    Invoke-TestClick '^リセット$'
+                    Invoke-TestClick '^閉じる$'
+                    if((Get-TestElements|Where-Object {$_.Current.Name -match $total})){throw 'Panel still open'}
+                }
             }
             Profile {
                 Invoke-TestClick '^(プロフィール|Profile)$'

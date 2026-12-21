@@ -98,6 +98,20 @@ fn main() {
                 } else if body.ends_with("ROUNDTRIP") {
                     assert!(body.contains("CODEX_ANSWER") && body.contains("LITE_ACP_OK"));
                     assert!(!body.contains("HIDDEN_MARKER"));
+                    if let Ok(mode) = std::env::var("LITE_HANDOFF_PROBE") {
+                        if mode == "full" {
+                            assert!(
+                                !body.contains("履歴の一部を省略") && body.contains("DROP_THIS")
+                            );
+                            assert!((210000..=210512).contains(&body.len()));
+                        } else {
+                            assert!(
+                                body.contains("履歴の一部を省略") && !body.contains("DROP_THIS")
+                            );
+                            assert!((16384..=16896).contains(&body.len()));
+                        }
+                        writeln!(log, "handoff-bytes {}", body.len()).unwrap();
+                    }
                     writeln!(log, "codex-to-gemini").unwrap();
                 } else {
                     assert_eq!(body, "Reply with LITE_ACP_OK only. No tools.");

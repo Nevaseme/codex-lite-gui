@@ -105,6 +105,8 @@ mod window_shell;
 pub mod windows;
 #[cfg(windows)]
 mod windows_lite;
+#[cfg(windows)]
+mod resources;
 
 use anyhow::{Context as _, Result, ensure};
 use async_channel::Receiver;
@@ -709,6 +711,8 @@ pub struct Root {
     draft_warming: HashMap<String, Receiver<()>>,
     #[cfg(windows)]
     draft_pulse: Option<(String, std::time::Instant)>,
+    #[cfg(windows)]
+    resources: Option<Entity<resources::Panel>>,
     /// The original backend's automation tags, omitted by the compact Thread DTO.
     automation_threads: HashSet<String>,
     legacy_tool_threads: HashSet<String>,
@@ -1325,6 +1329,8 @@ impl Root {
             draft_warming: HashMap::new(),
             #[cfg(windows)]
             draft_pulse: None,
+            #[cfg(windows)]
+            resources: None,
             automation_threads: HashSet::new(),
             legacy_tool_threads: HashSet::new(),
             #[cfg(windows)]
@@ -10894,7 +10900,20 @@ impl Render for Root {
                     .h(px(28.))
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(session.header.clone())
+            }));
+        #[cfg(windows)]
+        let root = root
+            .on_action(cx.listener(|this, _: &ui::ToggleResources, _, cx| {
+                if this.resources.take().is_none() {
+                    let owner = cx.weak_entity();
+                    this.resources = Some(cx.new(|cx| resources::Panel::new(owner, cx)));
+                }
+                cx.notify();
             }))
+            .children(self.resources.clone().map(|p| {
+                div().absolute().top(px(48.)).right(px(16.)).child(p)
+            }));
+        let root = root
             .children(self.cloud_modal.clone())
             .children(self.command_menu.clone())
             .child(self.toaster.clone())

@@ -97,6 +97,7 @@ actions!(
         ShowFileMenu,
         ShowEditMenu,
         ShowViewMenu,
+        ToggleResources,
         ShowHelpMenu,
         /// The profile avatar opened its menu: reload the account data in [`Profile`].
         RefreshProfile,
@@ -1703,7 +1704,8 @@ impl Shell {
         let hover = t.menu_item_hover;
         let dim = t.text_tertiary;
         let help_open = self.profile_help;
-        const MAIN_ROWS: [&str; 9] = [
+        const MAIN_ROWS: [&str; 10] = [
+            "profile-memory",
             "profile-account",
             "profile-usage",
             "profile-mini",
@@ -2026,6 +2028,13 @@ impl Shell {
                     .children(switch)
                     .child(separator())
                     .child(usage)
+                    .when(cfg!(windows), |menu| menu.child(row(
+                        "profile-memory".into(),
+                        lead("profile-usage"),
+                        if ja::enabled() { "メモリ使用量" } else { "Memory usage" }.into(),
+                        None,
+                        Some(send(ToggleResources)),
+                    )))
                     .child(pet)
                     .child(personalization)
                     .child(settings)

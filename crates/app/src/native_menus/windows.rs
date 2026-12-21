@@ -86,6 +86,11 @@ pub(super) fn attach(root: Div, thread: bool) -> Div {
                 Box::new(ToggleSidebar),
             ),
             (
+                "メモリ使用量",
+                "Memory usage",
+                Box::new(ui::ToggleResources),
+            ),
+            (
                 "スマートフォンを接続…",
                 "Connect your phone…",
                 Box::new(ui::OpenMobileSetup),

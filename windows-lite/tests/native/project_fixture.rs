@@ -11,7 +11,9 @@ fn main() {
         let result = match request["method"].as_str().unwrap_or("") {
             "initialize" => json!({"userAgent":"layout-fixture/1","platformOs":"windows",
                 "codexHome":std::env::var("CODEX_HOME").unwrap()}),
-            "account/read" => json!({"account":null,"requiresOpenaiAuth":std::env::var_os("LITE_LOGIN_REQUIRED").is_some()}),
+            "account/read" => {
+                json!({"account":null,"requiresOpenaiAuth":std::env::var_os("LITE_LOGIN_REQUIRED").is_some()})
+            }
             "getAuthStatus" => json!({"requiresOpenaiAuth":false}),
             "account/rateLimits/read" => json!({"rateLimits":{
                 "primary":{"windowDurationMins":300,"usedPercent":27},
@@ -74,7 +76,9 @@ fn main() {
                             assert_eq!(body, "NEW_ONLY");
                             std::fs::write(marker, "draft-only").unwrap();
                         } else {
-                            assert!(body.contains("LITE_ACP_OK") && body.ends_with("BACK_TO_CODEX"));
+                            assert!(
+                                body.contains("LITE_ACP_OK") && body.ends_with("BACK_TO_CODEX")
+                            );
                             std::fs::write(marker, "gemini-to-codex").unwrap();
                         }
                         json!({"turn":{"id":"qa-turn","items":[],"status":"completed"}})
@@ -86,6 +90,11 @@ fn main() {
                             {"type":"agentMessage","id":"b","text":"CODEX_ANSWER"},
                             {"type":"agentMessage","id":"c","text":"HIDDEN_MARKER","phase":"commentary"}
                         ]}]);
+                        if let Ok(mode) = std::env::var("LITE_HANDOFF_PROBE") {
+                            let repeats = if mode == "overflow" { 40000 } else { 30000 };
+                            thread["turns"][0]["items"][1]["text"] =
+                                json!(format!("DROP_THIS{}CODEX_ANSWER", "あ💡".repeat(repeats)));
+                        }
                         json!({"thread":thread})
                     }
                 }
