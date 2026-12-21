@@ -67,6 +67,7 @@ pub(super) struct Gemini {
     child: Arc<Mutex<Option<Arc<Bridge>>>>,
     touched: Arc<Mutex<std::time::Instant>>,
     start: async_lock::Mutex<()>,
+    opening: async_lock::Mutex<()>,
     configure: async_lock::Mutex<()>,
 }
 
@@ -80,6 +81,15 @@ fn command(exe: &Path) -> Command {
     }
     cmd.stderr(Stdio::null());
     cmd
+}
+
+// Defaults for the optional ACP child only. Preserve inherited runtime settings.
+#[cfg(any(windows, test))]
+fn tune_agent(cmd: &mut Command, configured: impl Fn(&str) -> bool) {
+    if configured("CODEX_LITE_KEEP_AGY_RUNTIME") { return; }
+    for (name, value) in [("GOGC", "45"), ("GOMEMLIMIT", "80MiB")] {
+        if !configured(name) { cmd.env(name, value); }
+    }
 }
 
 pub(super) fn prefix(id: &mut Value) {
@@ -158,7 +168,18 @@ impl Bridge {
             return Ok(());
         }
         let child = self.start_gemini(g).await?;
-        if !id.is_empty() && (self.acp || belongs(id)) {
+        if id.is_empty() {
+            // A submit may already be waiting for the same ACP initialize. It has
+            // not reached the call table yet. Never queue a list ahead of it.
+            if g.opening.try_lock().is_none() {
+                return Ok(());
+            }
+            // Scope the query to an unused path, never enumerate the user's other chats.
+            // No draft, session/new, or workspace content is sent. Don't await this on
+            // the submit path; agents without list support still start normally.
+            let cwd = std::env::temp_dir().join(format!("lite-warm-{}", std::process::id()));
+            let _ = child.request_inner::<_, Value>("lite/prime", json!({"cwd":cwd})).await;
+        } else if self.acp || belongs(id) {
             let _guard = g.configure.lock().await;
             let _: Value = child
                 .request_inner(
@@ -185,6 +206,7 @@ impl Bridge {
                 child: Default::default(),
                 touched: Arc::new(Mutex::new(std::time::Instant::now())),
                 start: async_lock::Mutex::new(()),
+                opening: async_lock::Mutex::new(()),
                 configure: async_lock::Mutex::new(()),
             }));
         }
@@ -277,6 +299,8 @@ impl Bridge {
         }
         let mut cmd = command(&g.exe);
         cmd.arg("acp");
+        #[cfg(windows)]
+        tune_agent(&mut cmd, |name| std::env::var_os(name).is_some());
         let (child, events) = Bridge::spawn_acp(cmd)?;
         if let Some(h) = &g.history {
             child.backend.lock().enable_history(h.clone());
@@ -409,12 +433,16 @@ impl Bridge {
             .context("Antigravity が利用できません。agy login を確認してください")?;
         let p = &mut msg["params"];
         if method == "thread/start" {
+            // Only serialize startup, which already takes the process start lock.
+            // Do not block the next submit on a network round trip.
+            let opening = g.opening.lock().await;
             let live = if self.acp && self.sleeping.is_none() {
                 None
             } else {
                 Some(self.start_gemini(g).await?)
             };
             let child = live.as_deref().unwrap_or(self);
+            drop(opening);
             let mut result: Value = child.request_inner(method, json!({"cwd":p["cwd"]})).await?;
             result["thread"]["model"] = p["model"].clone();
             if !self.acp {
@@ -500,6 +528,18 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_defaults_respect_existing_limits_and_opt_out() {
+        let mut agent = Command::new("agy");
+        tune_agent(&mut agent, |name| name == "GOMEMLIMIT");
+        let vars = agent.get_envs().collect::<Vec<_>>();
+        assert_eq!(vars.len(), 1);
+        assert_eq!(vars[0].0, "GOGC");
+        assert_eq!(vars[0].1.unwrap(), "45");
+        let mut keep = Command::new("agy");
+        tune_agent(&mut keep, |name| name == "CODEX_LITE_KEEP_AGY_RUNTIME");
+        assert_eq!(keep.get_envs().count(), 0);
+    }
     #[test]
     fn catalog_is_grouped_and_sorted() {
         let rows = parse_models(

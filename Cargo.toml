@@ -9,7 +9,7 @@ exclude = ["crates/textsys/gpui", "crates/textsys/gpui_apple", "vendor/gpui_wind
 
 [workspace.package]
 # The app version: tools/version.sh prints it and bumps it.
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "MIT"
 publish = false

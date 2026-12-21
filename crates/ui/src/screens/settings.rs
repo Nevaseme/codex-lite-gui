@@ -1511,7 +1511,11 @@ impl SettingsPane {
             switch(key, on, false, t)
                 .relative()
                 .role(gpui::Role::Switch)
-                .aria_label(key)
+                .aria_label(if key == "host.lite-tool-suggest" {
+                    "未導入ツールの自動提案"
+                } else {
+                    key
+                })
                 .aria_toggled(if on {
                     gpui::Toggled::True
                 } else {
@@ -1860,6 +1864,12 @@ impl SettingsPane {
                             },
                             cx,
                         ),
+                    ),
+                    #[cfg(windows)]
+                    row(
+                        "未導入ツールの自動提案",
+                        Some("Codex がまだ使っていないツールの追加を提案します。オフでも導入済みのツールや手動検索は使えます。Lite の完全終了後、次回起動時に反映されます。"),
+                        self.toggle("host.lite-tool-suggest", true, t, window, cx),
                     ),
                     #[cfg(windows)]
                     row(

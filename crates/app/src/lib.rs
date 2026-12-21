@@ -9043,9 +9043,12 @@ impl Root {
                             r.permission_profiles=profiles;
                         });
                     }).detach();
-                    let mut all=self.thread_composers();
-                    all.push(self.home.read(cx).composer.clone());
-                    for c in all { self.refresh_hook_review(self.cwd.clone(),c,cx); }
+                    // Review the visible composer now. Opening another conversation
+                    // refreshes its own working directory on the normal route path.
+                    let c = self.composer(cx);
+                    let cwd = self.thread.as_ref().map(|t| t.read(cx).cwd().to_owned())
+                        .unwrap_or_else(|| self.cwd.clone());
+                    self.refresh_hook_review(cwd, c, cx);
                 }
                 "lite/catalog" => {
                     let value=&params["value"];

@@ -32,6 +32,7 @@ struct State {
     sessions: Vec<Session>,
     history: Option<History>,
     can_load: bool,
+    can_prime: bool,
     replays: HashMap<String, Replay>,
     /// Unanswered `session/request_permission`s by request id (JSON text): session id, options.
     permissions: HashMap<String, (String, Vec<Value>)>,
@@ -42,7 +43,7 @@ enum Call {
     Initialize(i64),
     Config(i64, usize),
     List(i64),
-    Load(String, i64),
+    Load(String, i64, bool),
     /// The app's `thread/start` request id and the session's working directory.
     NewSession(i64, String),
     /// The session whose turn the prompt is.
@@ -69,6 +70,7 @@ impl Acp {
             sessions: Vec::new(),
             history: None,
             can_load: false,
+            can_prime: false,
             replays: HashMap::new(),
             permissions: HashMap::new(),
         }));
@@ -165,6 +167,16 @@ impl State {
                 }
                 _ => Err(error("Gemini の応答完了後にもう一度お試しください")),
             },
+            // On Antigravity, initialize alone does not start the account/config fetch.
+            // This read-only probe is never a new chat. A simultaneous send wins.
+            "lite/prime" => {
+                if std::mem::take(&mut self.can_prime)
+                    && self.calls.is_empty() && self.sessions.is_empty() && self.replays.is_empty()
+                {
+                    return self.call(Call::List(id), "session/list", params.clone());
+                }
+                Ok(Value::Null)
+            }
             "lite/list" if self.history.is_some() => {
                 return self.call(Call::List(id), "session/list", params.clone());
             }
@@ -198,7 +210,7 @@ impl State {
                         let query = json!({"sessionId":sid,"cwd":row["cwd"],"mcpServers":[]});
                         self.replays.insert(sid.to_owned(), Replay::new(row));
                         let started =
-                            self.call(Call::Load(sid.to_owned(), id), "session/load", query);
+                            self.call(Call::Load(sid.to_owned(), id, method == "lite/ensure"), "session/load", query);
                         if started.is_err() {
                             self.replays.remove(sid);
                         }
@@ -366,6 +378,7 @@ impl State {
                             r["protocolVersion"]
                         )));
                     }
+                    self.can_prime = r["agentCapabilities"]["sessionCapabilities"]["list"].is_object();
                     self.can_load = r["agentCapabilities"]["loadSession"] == true
                         || r["agentCapabilities"]["sessionCapabilities"]["load"].is_object();
                     let info = &r["agentInfo"];
@@ -382,7 +395,7 @@ impl State {
                 self.sink.reply(id, reply);
             }
             Call::List(id) => self.sink.reply(id, result),
-            Call::Load(sid, id) => {
+            Call::Load(sid, id, header_only) => {
                 let replay = self.replays.remove(&sid);
                 let reply = result.and_then(|r| {
                     if r["sessionId"].as_str().is_some_and(|s| s != sid) {
@@ -412,7 +425,13 @@ impl State {
                     {
                         return Err(error("再開する Gemini モデルを確認できませんでした"));
                     }
-                    let reply = json!({"thread":thread});
+                    // Warming or sending only needs the restored model and effort.
+                    // Keep the full replay once, for subsequent reads on this session.
+                    let reply = if header_only {
+                        json!({"thread":header(&thread)})
+                    } else {
+                        json!({"thread":thread})
+                    };
                     self.sessions.push(Session {
                         thread,
                         started: None,

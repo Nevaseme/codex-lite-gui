@@ -89,6 +89,15 @@ pub(crate) struct Policy {
     pub(crate) firebase: Option<Value>,
 }
 
+// Directory recommendations for *uninstalled* tools can deserialize the entire
+// remote catalog on every turn. Keep installed plug-ins, apps, skills, explicit
+// searches, and our demand loader independent of this optional feature.
+fn apply_suggestions(cmd: &mut Command, prefs: &Value) {
+    if let Some(on) = prefs["lite-tool-suggest"].as_bool() {
+        cmd.arg("-c").arg(format!("features.tool_suggest={on}"));
+    }
+}
+
 pub(crate) fn apply(cmd: &mut Command) -> Policy {
     if env::var_os("CODEX_LITE_ORIGINAL_MCP").is_some() {
         return Policy::default();
@@ -99,6 +108,7 @@ pub(crate) fn apply(cmd: &mut Command) -> Policy {
         .and_then(|dir| fs::read(dir.join("codex-gpui/host-settings.json")).ok())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .unwrap_or_default();
+    apply_suggestions(cmd, &prefs);
     let modes = &prefs[crate::plugin_modes::KEY];
     let server = matches!(modes[FIREBASE].as_str(), Some("demand" | "always"))
         .then(firebase_server)
@@ -237,6 +247,20 @@ fn configure_firebase(params: &mut Value, server: &Value) {
         return;
     }
     params["config"][SERVER] = server.clone();
+}
+
+#[test]
+fn suggestions_are_independent_and_require_an_explicit_boolean() {
+    for (setting, expected) in [
+        (Value::Null, vec![]),
+        (json!("false"), vec![]),
+        (json!(false), vec!["-c", "features.tool_suggest=false"]),
+        (json!(true), vec!["-c", "features.tool_suggest=true"]),
+    ] {
+        let mut cmd = Command::new("codex");
+        apply_suggestions(&mut cmd, &json!({"lite-tool-suggest":setting}));
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), expected);
+    }
 }
 
 #[test]

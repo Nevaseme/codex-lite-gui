@@ -603,6 +603,12 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An explicit click into the empty prompt signals editing intent. Merely
+        // restoring focus on a history page must never start an executor.
+        #[cfg(windows)]
+        if self.plain_field.is_none() && self.content.is_empty() && !self.chat && !e.modifiers.shift {
+            cx.emit(super::DraftActivity);
+        }
         window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         self.menu = None;

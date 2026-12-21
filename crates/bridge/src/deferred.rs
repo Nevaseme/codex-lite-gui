@@ -73,7 +73,7 @@ impl Metadata {
                 value.clone()
             }
             "account/rateLimits/read" if value["rateLimits"].is_object() => value.clone(),
-            "account/read" => {
+            "account/read" if value["requiresOpenaiAuth"].is_boolean() => {
                 json!({"account":value["account"].as_object().map(|_|json!({"type":value["account"]["type"],"planType":value["account"]["planType"]})),"requiresOpenaiAuth":value["requiresOpenaiAuth"]})
             }
             _ => return,
@@ -100,6 +100,11 @@ impl Metadata {
     }
     fn get(&self, m: &str) -> Option<Value> {
         let entry = &self.data[m];
+        // A partial account response must not turn a temporary lookup failure
+        // into an unusable Home screen for the entire lifetime of the cache.
+        if m == "account/read" && !entry["value"]["requiresOpenaiAuth"].is_boolean() {
+            return None;
+        }
         (now().saturating_sub(entry["at"].as_u64()?)
             < if m == "account/rateLimits/read" {
                 300
@@ -434,6 +439,24 @@ impl Bridge {
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_account_cache_falls_back_and_does_not_replace_good_data() {
+        let mut meta = Metadata {
+            data: json!({"account/read":{"at": now(), "value":{"account":null,"requiresOpenaiAuth":null}}}),
+            ..Default::default()
+        };
+        assert!(meta.get("account/read").is_none());
+        let valid = json!({"account":null,"requiresOpenaiAuth":false});
+        meta.data["account/read"]["value"] = valid.clone();
+        meta.save("account/read", &json!({"account":null}));
+        assert_eq!(meta.get("account/read"), Some(valid));
+    }
+}
+
 fn failure(s: &str) -> RpcError {
     RpcError {
         code: -32000,

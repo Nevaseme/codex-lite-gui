@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -406,6 +406,11 @@ try{
                     Invoke-TestClick '^Gemini 履歴テスト$'
                     if($LocalTranscript){
                         $null=Get-TestRect '^モデル：Gemini（前回のモデル）$'
+                        if($MeasureLocal){
+                            Start-Sleep -Milliseconds 800
+                            $peak=& "$PSScriptRoot/MeasureConversation.ps1" -GuiPid $ui.Id -Seconds 2
+                            Write-Host "Local view" ($peak|ConvertTo-Json -Compress)
+                        }
                         if(Test-Path $env:LITE_ACP_LOG){throw 'agy started during local preview'}
                     }else{
                         $null=Get-TestRect '^モデル：Gemini Helium$'
@@ -531,6 +536,11 @@ try{
                 if($env:LITE_INSPECT_CONTROLS){
                     Get-TestElements|Where-Object {!$_.Current.IsOffscreen} |Select-Object -First 82 |ForEach-Object {Write-Host $_.Current.ControlType.ProgrammaticName $_.Current.Name.Substring(0,[Math]::Min(30,$_.Current.Name.Length)) $_.Current.BoundingRectangle}
                 }
+                foreach($want in @($false,$true,$false)){
+                    Invoke-TestClick '^未導入ツールの自動提案$'
+                    Assert-Pref 'lite-tool-suggest' $want
+                }
+                Write-Host 'Saved automatic tool suggestions off, on, off'
                 Invoke-TestClick '^トレイ常駐$'
                 Assert-Pref 'lite-close' 'tray'
                 Invoke-TestClick '^バックエンドのみ$'
@@ -544,6 +554,20 @@ try{
                 $saved=Get-Content -LiteralPath $prefs -Raw|ConvertFrom-Json -AsHashtable
                 if($saved['open-in-target-preferences']['global'] -ne 'fileManager'){throw 'Open preference was not saved'}
                 if($saved['open-in-target-preferences']['perPath']['C:/QA folder'] -ne 'notepad'){throw 'Per-folder value was lost'}
+                # UIA can expose the Office control even if it is clipped below
+                # the settings viewport. Bring it into view before clicking.
+                $cursor=Get-TestRect '^トレイ常駐$'
+                $x=[int]$cursor.X
+                $y=[int]$cursor.Y
+                Send-TestMouse 0x200 0 $x $y
+                for($i=0;$i -lt 8;$i++){
+                    $office=Get-TestRect '^初回のみ$'
+                    if($office.Y -le $y+12){break}
+                    if($ui.HasExited -or [WindowSmoke]::Find($ui.Id) -ne $hwnd -or
+                        ![WindowSmoke]::PostMessage($hwnd,0x20A,(-120 -shl 16),(($y -shl 16) -bor $x))){throw 'Wheel message failed'}
+                    Start-Sleep -Milliseconds 180
+                }
+                Write-Host "Office control moved into view" $office.Y $y
                 Invoke-TestClick '^初回のみ$'
                 Assert-Pref 'lite-office-confirm' 'first'
                 Invoke-TestClick '^毎回確認$'
@@ -563,7 +587,12 @@ try{
                 Invoke-TestClick '^(設定を開く|Open settings)$'
                 $null=Get-TestRect '^(既定の権限：読み取り専用|Default permissions: Read only)$'
                 $null=Get-TestRect '^(ファイルを開く既定のアプリ：エクスプローラー|Default file open destination: File Explorer)$'
-                Write-Host 'Both preferences saved and restored'
+                # Before closing we left the switch off. A click must now enable it.
+                Invoke-TestClick '^未導入ツールの自動提案$'
+                Assert-Pref 'lite-tool-suggest' $true
+                Invoke-TestClick '^未導入ツールの自動提案$'
+                Assert-Pref 'lite-tool-suggest' $false
+                Write-Host 'Preferences and tool suggestions saved and restored'
                 Close-LayoutWindow
                 $cycle++
                 Open-LayoutWindow

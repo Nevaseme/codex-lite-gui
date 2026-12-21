@@ -1,5 +1,6 @@
 mod background;
 mod chat_tools;
+mod context7;
 mod engine;
 mod idle;
 mod kiro;
@@ -104,6 +105,7 @@ fn serve() -> io::Result<()> {
     );
     let policy = plugins::apply(&mut command);
     background::apply(&mut command);
+    context7::apply(&mut command);
     if let Some((node, entry)) = kiro::cached_server() {
         let (exe, args) = if env::var_os("CODEX_LITE_EAGER_KIRO").is_some() {
             (node, json!([entry]))
@@ -348,6 +350,9 @@ fn main() -> io::Result<()> {
         println!("{}", engine.display());
         Command::new(engine).arg("--version").status()?;
         return Ok(());
+    }
+    if a.len() == 2 && a[1] == "--context7" {
+        return context7::serve();
     }
     if a.get(1).map(String::as_str) == Some("--plugin-tools") {
         return plugin_tools::serve();
