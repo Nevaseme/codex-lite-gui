@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -42,6 +42,10 @@ if($Navigation -in 'Models','Provider','SignedOut'){
     $null=New-Item -ItemType Directory -Path "$env:LOCALAPPDATA/agy/bin"
     Copy-Item -LiteralPath $AgentFixture -Destination "$env:LOCALAPPDATA/agy/bin/agy.exe"
 }
+if($LocalTranscript){
+    $AutoHistory=$true
+    $env:LITE_LOCAL_TRANSCRIPT='1'
+}
 if($AutoHistory){
     if($Navigation -ne 'Models' -or $ResumeTest){throw 'Use -AutoHistory with -Navigation Models only'}
     @'
@@ -51,7 +55,16 @@ folder=Path(os.environ["USERPROFILE"])
 base=folder/".gemini/antigravity-cli"
 (base/"conversations").mkdir(parents=True)
 sid="12345678-abcd-4000-8000-123456789abc"
-(base/"conversations"/(sid+".db")).write_bytes(b"never opened")
+transcript=base/"conversations"/(sid+".db")
+if os.getenv("LITE_LOCAL_TRANSCRIPT"):
+    with sqlite3.connect(transcript) as db:
+        db.execute("create table steps(idx integer primary key,step_type,step_format,step_payload)")
+        for i,(kind,text) in enumerate([(14,b"Reply with LITE_ACP_OK only. No tools."),(15,b"LITE_ACP_OK")]):
+            body=bytes([18 if kind==14 else 10,len(text)])+text
+            blob=bytes([154 if kind==14 else 162,1,len(body)])+body
+            db.execute("insert into steps values(?,?,0,?)",(i,kind,blob))
+else:
+    transcript.write_bytes(b"unrecognized format")
 with sqlite3.connect(base/"conversation_summaries.db") as db:
     db.execute("""create table conversation_summaries(conversation_id,workspace_uris,title,preview,
         last_modified_time,app_data_dir,step_count,nesting_depth,parent_conversation_id)""")
@@ -173,6 +186,125 @@ function Close-LayoutWindow {
     }
 }
 Write-Host $root.Name
+if($PSBoundParameters.ContainsKey("SendDelayMs")){
+
+# Measure from actual window messages to the real CLI's loopback request.
+# Always run one sample per isolated process. Never read the user's auth or prompts.
+if($AgentOnly -or $Navigation -or $AgentFixture -or $AutoHistory){throw 'Use a separate latency run'}
+$env:CODEX_LITE_IDLE_SECONDS="8"
+Remove-Item Env:CODEX_LITE_TRACE_METHODS -ErrorAction SilentlyContinue
+$null=New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA
+$env:CODEX_API_KEY=$null
+$env:OPENAI_API_KEY=$null
+$env:CODEX_LITE_NO_KIRO_AOT="1"
+$env:CODEX_LITE_NO_PREWARM=$null
+$env:CODEX_LITE_STANDALONE="1"
+Add-Type -Path "$PSScriptRoot/Footprint.cs"
+$port=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+$port.Start()
+$localPort=$port.LocalEndpoint.Port
+@"
+model="gpt-6.2-sol"
+model_reasoning_effort="low"
+model_provider="localqa"
+[model_providers.localqa]
+name="Local QA"
+base_url="http://127.0.0.1:$localPort/v1"
+wire_api="responses"
+"@|Set-Content -Encoding utf8NoBOM -LiteralPath "$env:CODEX_HOME/config.toml"
+$cycle=0
+function Get-LiteMemory {
+  $children=@(Get-CimInstance Win32_Process -Filter "Name='codex-session.exe' or Name='codex.exe' or Name='agy.exe'")
+  $pids=@($ui.Id)
+  foreach($step in 1,2,3){foreach($item in $children){if($item.ParentProcessId -in $pids -and $item.ProcessId -notin $pids){$pids+=$item.ProcessId}}}
+  $stat=@{}
+  foreach($p in Get-Process -Id $pids -ErrorAction SilentlyContinue){
+    $stat[$p.ProcessName]=@([LiteFootprint]::Sample($p,0)[0],[math]::Round($p.PrivateMemorySize64/1mb,2))
+  }
+  return $stat
+}
+function Send-QA {
+
+ $sw=[Diagnostics.Stopwatch]::StartNew()
+ foreach($ch in 'OK'.ToCharArray()){[void][WindowSmoke]::PostMessage($hwnd,0x102,[int]$ch,1)}
+ if($delay -gt 0){Start-Sleep -Milliseconds $delay}
+ $send=$sw.Elapsed.TotalMilliseconds
+ [void][WindowSmoke]::PostMessage($hwnd,0x100,13,0x1c0001)
+ [void][WindowSmoke]::PostMessage($hwnd,0x101,13,0xc01c0001)
+ $limit=[DateTime]::Now.AddSeconds(10)
+ do{
+  while(!$port.Pending() -and [DateTime]::Now -lt $limit){[Threading.Thread]::Sleep(2)}
+  if(!$port.Pending()){
+
+    throw "No local request"
+  }
+  $client=$port.AcceptTcpClient()
+  $ms=$sw.Elapsed.TotalMilliseconds
+  $stream=$client.GetStream()
+  $stream.ReadTimeout=2000
+  $head=''
+  while(!$head.EndsWith("`r`n`r`n")){
+   $b=$stream.ReadByte(); if($b -lt 0 -or $head.Length -gt 65535){throw "Malformed local request"}
+   $head+=[char]$b
+  }
+  $header=$head.Split("`r`n")[0]
+  if($head -match 'Content-Length:\s*(\d+)'){
+   $length=[int]$Matches[1]
+   if($length -gt 16000000){throw 'Unexpected test payload'}
+   $body=[byte[]]::new($length)
+   $stream.ReadExactly($body,0,$length)
+  }
+  $payload=@'
+data: {"type":"response.created","response":{"id":"resp_lite_test","status":"in_progress","object":"response"}}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_qa","role":"assistant","content":[{"type":"output_text","text":"OK","annotations":[]}],"status":"completed"}}
+
+data: {"type":"response.completed","response":{"id":"resp_lite_test","status":"completed","object":"response","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"output":[]}}
+
+'@
+  $payload+="`n`n"
+  $answer="HTTP/1.1 200 OK`r`nContent-Length: $($payload.Length)`r`nContent-Type: text/event-stream`r`nConnection: close`r`n`r`n$payload"
+  $bytes=[Text.Encoding]::ASCII.GetBytes($answer)
+  $stream.Write($bytes,0,$bytes.Length)
+  $client.Dispose()
+ } until($header -match '^POST /v1/responses ')
+ return [ordered]@{ms=[math]::Round($ms,1);send=[math]::Round($send,1);post=[math]::Round($ms-$send,1)}
+}
+try{
+ foreach($delay in @($SendDelayMs)){
+  $cycle++
+  Open-LayoutWindow
+  $mem=Get-LiteMemory
+  Write-Host "view $cycle $windowMs $($mem|ConvertTo-Json -Compress)"
+  $result=Send-QA
+  Start-Sleep -Milliseconds 1400
+  $active=Get-LiteMemory
+  $state=python -B -c "import os,sqlite3; db=sqlite3.connect('file:'+os.environ['CODEX_HOME']+'/thread_history_1.sqlite?mode=ro',uri=True); print(db.execute('select status from thread_turns order by rollout_ordinal desc limit 1').fetchone()[0])"
+  $report=[ordered]@{state=$state;build=$Build;delay=$delay;window=$windowMs;view=$mem;active=$active;time=$result}
+  if($CheckIdle){
+    Start-Sleep -Seconds 18
+    $report.idle=Get-LiteMemory
+    if($ResumeTest){
+      if($report.idle.Count -ne 1 -or !$report.idle.ContainsKey('codex-lite-gui')){
+        throw 'Expected the GUI alone after the idle deadline'
+      }
+      $report.next=Send-QA
+      Start-Sleep -Seconds 2
+      $completed=python -B -c "import os,sqlite3; db=sqlite3.connect('file:'+os.environ['CODEX_HOME']+'/thread_history_1.sqlite?mode=ro',uri=True); print(db.execute('select count(distinct thread_id),count(*) from thread_turns where status=?',('completed',)).fetchone())"
+      if($LASTEXITCODE -or $completed -ne '(1, 2)'){throw 'Expected two completed turns in the same thread'}
+      $report.sameThread=$true
+    }
+  }
+  $report|ConvertTo-Json -Depth 6 -Compress
+  if($state -ne 'completed'){throw 'Expected a completed local response'}
+ }
+}finally{
+ $port.Stop()
+ Close-LayoutWindow
+ if(Test-Path "$env:LOCALAPPDATA/CodexLite/*.sock"){& $agent quit |Out-Null}
+}
+ return
+}
 try{
     if(!$AgentOnly){
     $service=Start-Process -FilePath $agent -ArgumentList '--serve' -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardError "$root/methods.log"
@@ -272,9 +404,14 @@ try{
                     $idx="$env:LOCALAPPDATA/CodexLite/Gemini/session_index.jsonl"
                     if(Test-Path -LiteralPath $idx){throw 'Unexpected Lite history before selection'}
                     Invoke-TestClick '^Gemini 履歴テスト$'
-                    $null=Get-TestRect '^モデル：Gemini Helium$'
-                    $events=Get-Content $env:LITE_ACP_LOG -Raw
-                    if($events -notmatch 'loaded' -or $events -match 'workspace|answered|config'){throw 'Unexpected prompt or session'}
+                    if($LocalTranscript){
+                        $null=Get-TestRect '^モデル：Gemini（前回のモデル）$'
+                        if(Test-Path $env:LITE_ACP_LOG){throw 'agy started during local preview'}
+                    }else{
+                        $null=Get-TestRect '^モデル：Gemini Helium$'
+                        $events=Get-Content $env:LITE_ACP_LOG -Raw
+                        if($events -notmatch 'loaded' -or $events -match 'workspace|answered|config'){throw 'Unexpected prompt or session'}
+                    }
                     if((Test-Path -LiteralPath $idx) -or (Get-FileHash -LiteralPath $summary).Hash -ne $summaryHash){throw 'Opening a conversation changed the index'}
                     Select-Model 'Gemini Hydrogen'
                     Send-ModelText 'Repeat your previous reply only. No tools.'
@@ -283,6 +420,7 @@ try{
                         if((Get-Content $env:LITE_ACP_LOG -Raw) -match '(?s)continued.*answered'){break}
                     }
                     if($i -eq 50){throw 'Could not continue the existing native session'}
+                    if($LocalTranscript -and @(Select-String -Path $env:LITE_ACP_LOG -Pattern '^loaded$').Count -ne 1){throw 'Expected one session/load'}
                     $row=Get-Content -LiteralPath $idx -Raw | ConvertFrom-Json
                     if($row.id -ne '12345678-abcd-4000-8000-123456789abc' -or $row.model -ne 'gemini-4-hydrogen'){throw 'Wrong conversation'}
                     Write-Host 'Verified automatic history, lazy open and continuation without explicit import'

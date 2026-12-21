@@ -18,6 +18,7 @@ pub(crate) async fn load_thread(
     cx: &mut AsyncWindowContext,
 ) -> Result<(Thread, Option<RendererState>)> {
     if bridge.is_acp() || bridge::gemini::belongs(id) {
+        if let Ok(t)=bridge.gemini_preview(id,None).await{return Ok((t,None));}
         return Ok((bridge.thread_read(id,true).await?.thread, None));
     }
     let response: Value = bridge
@@ -104,6 +105,7 @@ pub(crate) async fn turns_page(
     id: &str,
     cursor: Option<&str>,
 ) -> Result<(Vec<Turn>, Option<String>)> {
+    if cursor.is_some_and(|s|s.starts_with("lite-agy:")){let t=bridge.gemini_preview(id,cursor).await?;return Ok((t.turns,t.older_cursor))}
     let params = json!({
         "threadId": id,
         "cursor": cursor,
@@ -123,6 +125,7 @@ fn parse_turns_page(mut response: Value) -> Result<(Vec<Turn>, Option<String>)> 
 
 /// The turns holding a `thread/searchOccurrences` match, each once.
 pub(crate) async fn search_turns(bridge: &Bridge, id: &str, query: &str) -> Result<Vec<String>> {
+    if bridge::gemini::belongs(id)||bridge.is_acp(){return bridge.search_gemini(id,query).await;}
     let params = json!({"threadId": id, "searchTerm": query, "limit": 250});
     let response: Value = bridge.request("thread/searchOccurrences", params).await?;
     let mut turns: Vec<String> = Vec::new();

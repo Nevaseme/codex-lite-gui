@@ -22,6 +22,8 @@ uuid = { version = "1", features = ["v4"] }
 tungstenite = { path = "../../vendor/tungstenite", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
 webpki-roots = "1"
 
+zstd = { version = "0.13", default-features = false }
+toml = { version = "1.1", default-features = false, features = ["std","parse","serde"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 url = "2"
 

@@ -21,6 +21,8 @@ pub use api::{
     ThreadStatusChanged, TurnStart,
 };
 mod acp;
+mod local;
+mod deferred;
 pub mod gemini;
 mod gemini_history;
 mod automation;
@@ -108,6 +110,7 @@ impl Drop for PendingRequest<'_> {
 
 /// Where a [`Bridge`] sends the client's requests, notifications and answers.
 trait Backend: Send {
+    fn inactive(&self)->bool{false}
     fn enable_history(&mut self, _history: gemini_history::History) {}
     fn send(&mut self, msg: Value) -> Result<()>;
 }
@@ -274,6 +277,7 @@ impl Sink {
 }
 
 pub struct Bridge {
+    sleeping: Option<Arc<std::sync::atomic::AtomicBool>>,
     gemini: Option<Box<gemini::Gemini>>,
     backend: Mutex<Box<dyn Backend>>,
     pending: Pending,
@@ -448,6 +452,7 @@ impl Bridge {
     fn new(backend: Box<dyn Backend>, sink: Sink, child: Option<Child>, acp: bool) -> Self {
         Bridge {
             gemini: None,
+            sleeping: None,
             backend: Mutex::new(backend),
             pending: sink.pending,
             event_subscribers: sink.events,
@@ -509,6 +514,15 @@ impl Bridge {
         params: P,
     ) -> Result<R> {
         let msg = message(method, params)?;
+        if self.acp && self.sleeping.is_some() {
+            let v=match method{
+                "initialize"=>json!({"userAgent":"Antigravity","codexHome":"","platformOs":"windows"}),
+                "thread/list"=>local::page(vec![],None),
+                "thread/start"|"thread/read"|"thread/resume"|"turn/start"|"turn/interrupt"=>Box::pin(self.gemini_request(method,msg)).await?,
+                _=>anyhow::bail!("Unsupported Antigravity method: {method}"),
+            };
+            return Ok(serde_json::from_value(v)?)
+        }
         if msg["params"]["threadId"].as_str().is_some_and(gemini::belongs)
             || msg["params"]["model"].as_str().is_some_and(gemini::belongs)
         {
@@ -629,9 +643,10 @@ impl Bridge {
         if let Some(child)=self.gemini_child()
             && let Ok(mut other)=child.request_inner::<_,ThreadListResponse>("thread/list",json!({})).await
         {
-            for thread in &mut other.data {
+            if !self.acp {for thread in &mut other.data {
                 thread.id.insert_str(0,"agy:");
                 if let Some(m)=thread.model.as_mut(){m.insert_str(0,"agy:");}
+            }
             }
             list.data.extend(other.data);
             list.data.sort_by_key(|t|std::cmp::Reverse(t.updated_at));

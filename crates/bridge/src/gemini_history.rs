@@ -9,6 +9,8 @@ pub(super) struct History(PathBuf, Option<catalog::Catalog>);
 
 #[path = "gemini_catalog.rs"]
 mod catalog;
+#[path="gemini_preview.rs"]
+mod preview;
 
 pub(super) fn caption(text: &str) -> String {
     let text = text

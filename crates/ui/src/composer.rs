@@ -1843,6 +1843,19 @@ impl Composer {
         cx.notify();
     }
 
+    /// Merge a live catalog without changing the active draft or permissions.
+    pub fn refresh_catalog(&mut self,models:&[Model],cx:&mut Context<Self>){
+        let none=EnabledEfforts::default();
+        let enabled=cx.try_global::<EnabledEfforts>().unwrap_or(&none);
+        for model in models.iter().filter(|m|!m.hidden){
+            let row=ModelOption::new(model,enabled);
+            if let Some(entry)=self.models.iter_mut().find(|v|v.id==row.id){
+                *entry=row;
+            }else{self.models.push(row);}
+        }
+        if self.menu==Some(Menu::Models){self.menu_focus.prepare(self.models.len()+1,cx);}
+        cx.notify();
+    }
     /// Re-reads [`EnabledEfforts`] for the listed models, keeping the selection.
     pub fn refresh_efforts(&mut self, models: &[Model], cx: &mut Context<Self>) {
         let none = EnabledEfforts::default();
@@ -1867,6 +1880,7 @@ impl Composer {
             && !self.models.iter().any(|m| m.id == model)
         {
             let label = match slug {
+                "restore" => "Gemini（前回のモデル）".to_owned(),
                 "4-hydrogen" => "Gemini Hydrogen".to_owned(),
                 "helium" => "Gemini Helium".to_owned(),
                 other => format!("Gemini {other}"),
@@ -2988,6 +3002,7 @@ impl Composer {
     }
 
     fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        if menu==Menu::Permissions && let Some(b)=&self.bridge && b.browsing(){b.warm_codex();}
         self.slash.reset();
         self.close_speed();
         self.chatgpt_internal = None;

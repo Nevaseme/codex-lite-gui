@@ -20,6 +20,7 @@ pub struct Idle {
     // A true value means the pending start displaced a local release timer.
     user_turns: HashMap<String, bool>,
     realtime: HashSet<String>,
+    released: HashSet<String>,
     schedule: HashMap<String, Instant>,
     pending: Option<Check>,
     supervisor: Option<std::sync::mpsc::SyncSender<()>>,
@@ -35,6 +36,7 @@ impl Default for Idle {
             delay: Duration::from_secs(seconds.min(86400)),
             user_turns: HashMap::new(),
             realtime: HashSet::new(),
+            released: HashSet::new(),
             schedule: HashMap::new(),
             pending: None,
             supervisor: None,
@@ -91,6 +93,7 @@ impl Idle {
         self.invalidate(id);
     }
     fn invalidate(&mut self, id: &str) {
+        self.released.remove(id);
         if let Some(check) = self.pending.as_mut().filter(|c| c.thread == id) {
             check.ticket = 0;
         }
@@ -113,6 +116,12 @@ impl Idle {
         if self.user_turns.remove(id).is_some() && !self.delay.is_zero() && !self.realtime.contains(id) {
             self.schedule_at(id, Instant::now() + self.delay);
         }
+    }
+    pub fn known_released(&self, ids: &[String]) -> bool {
+        ids.iter().all(|id| self.released.contains(id))
+    }
+    pub fn drained(&self)->bool {
+        self.user_turns.is_empty() && self.realtime.is_empty() && self.schedule.is_empty() && self.pending.is_none()
     }
     pub fn supervise(&mut self, sender: std::sync::mpsc::SyncSender<()>) {
         self.supervisor = Some(sender);
@@ -197,6 +206,9 @@ impl Idle {
                 Instant::now() + self.delay.max(Duration::from_secs(120)),
             );
         }
+        if ok && valid {
+            self.released.insert(c.thread.clone());
+        }
         ok && valid
     }
 }
@@ -204,7 +216,7 @@ fn plain_idle(thread: &Value, id: &str) -> bool {
     thread["id"] == id
         && thread["ephemeral"] == false
         && thread["status"]["type"] == "idle"
-        && thread["threadSource"].is_null()
+        && (thread["threadSource"].is_null() || thread["threadSource"]=="user")
         && thread["attachedToThreadId"].is_null()
         && thread["parentThreadId"].is_null()
         && thread["agentRole"].is_null()
@@ -213,8 +225,7 @@ fn empty(page: &Value) -> bool {
     page["data"].as_array().is_some_and(Vec::is_empty)
         && page.get("nextCursor").is_some_and(Value::is_null)
 }
-fn can_unsubscribe(rpc: &mut Rpc, c: &Check) -> io::Result<bool> {
-    let id = &c.thread;
+fn quiet(rpc: &mut Rpc, id: &str) -> io::Result<bool> {
     let state = rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))?;
     if !plain_idle(&state["thread"], id) {
         return Ok(false);
@@ -228,7 +239,28 @@ fn can_unsubscribe(rpc: &mut Rpc, c: &Check) -> io::Result<bool> {
             return Ok(false);
         }
     }
-    if rpc.call("remoteControl/status/read", json!({}))?["status"] != "disabled" {
+    Ok(true)
+}
+
+// CLI 0.179 can keep an unsubscribed thread resident. Check the actual
+// workload again and only accept IDs with a confirmed local release.
+pub fn sleep_candidates(rpc:&mut Rpc)->io::Result<Vec<String>>{
+    let page=rpc.call("thread/loaded/list",json!({"limit":64}))?;
+    let unknown=||io::Error::other("unknown or active session");
+    if !page.get("nextCursor").is_some_and(Value::is_null){return Err(unknown())}
+    let ids:Vec<String>=serde_json::from_value(page["data"].clone()).map_err(|_|unknown())?;
+    let start=Instant::now();
+    for id in &ids {
+        if !crate::mobile::valid_thread_id(id) || start.elapsed()>Duration::from_millis(1000) || !quiet(rpc,id)? {
+            return Err(unknown())
+        }
+    }
+    if rpc.call("remoteControl/status/read",json!({}))?["status"]!="disabled" || start.elapsed()>Duration::from_secs(2){return Err(unknown())}
+    Ok(ids)
+}
+fn can_unsubscribe(rpc:&mut Rpc,c:&Check)->io::Result<bool>{
+    let id=&c.thread;
+    if !quiet(rpc,id)? || rpc.call("remoteControl/status/read", json!({}))?["status"] != "disabled" {
         return Ok(false);
     }
     let released = rpc.call(
@@ -381,6 +413,17 @@ mod tests {
         assert!(!s.finish(&c, true));
         assert!(s.due().is_none());
         assert_eq!(s.schedule.len(), 1);
+    }
+    #[test]
+    fn sleep_accepts_only_confirmed_releases_until_new_activity() {
+        let mut idle = Idle::default();
+        let ids = [ID.to_owned()];
+        assert!(!idle.known_released(&ids));
+        let check=idle.begin(ID.into(),None).unwrap();
+        assert!(idle.finish(&check,true));
+        assert!(idle.drained() && idle.known_released(&ids));
+        idle.observe("thread/resume", ID);
+        assert!(!idle.known_released(&ids));
     }
     #[test]
     fn keep_incomplete_state_goals_queues_and_transient_threads() {

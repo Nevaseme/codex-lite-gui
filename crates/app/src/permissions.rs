@@ -4,6 +4,9 @@ use super::*;
 /// unreadable or `signed_in` is false) for the composer's disabled options. Signed out, the
 /// sign-in screen owns that read.
 pub(super) async fn list_profiles(bridge: &Bridge, cwd: &str, signed_in: bool) -> Result<Value> {
+    // An empty list means administrator-managed. Unknown is distinct until
+    // the first live profile read, including a cold start from a saved draft.
+    if bridge.browsing(){return Ok(Value::Null)}
     let requirements = if signed_in {
         bridge
             .request::<_, Value>("configRequirements/read", json!({}))

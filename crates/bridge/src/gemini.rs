@@ -2,7 +2,7 @@
 //! Its session and permission IDs must never collide with those of the Codex broker.
 use super::*;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Choice {
     pub id: String,
     pub label: String,
@@ -64,13 +64,15 @@ pub(super) struct Gemini {
     exe: PathBuf,
     pub(super) history: Option<gemini_history::History>,
     cached: Mutex<Vec<Choice>>,
-    child: Mutex<Option<Arc<Bridge>>>,
+    child: Arc<Mutex<Option<Arc<Bridge>>>>,
+    touched: Arc<Mutex<std::time::Instant>>,
     start: async_lock::Mutex<()>,
     configure: async_lock::Mutex<()>,
 }
 
 fn command(exe: &Path) -> Command {
     let mut cmd = Command::new(exe);
+    cmd.env_remove("CODEX_GPUI_ACP").env_remove("CODEX_LITE_AGENT");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -105,6 +107,69 @@ fn confirmed(reply: &Value, key: &str, expected: &str) -> bool {
 }
 
 impl Bridge {
+    pub fn standalone_gemini(exe: PathBuf) -> Result<(Self, Receiver<Event>)> {
+        anyhow::ensure!(exe.is_file(), "Antigravity unavailable");
+        let (sink, events) = Sink::new();
+        let mut b = Self::new(Box::new(Lines(Box::new(std::io::sink()))), sink, None, true);
+        b.sleeping = Some(Default::default());
+        b.enable_gemini(exe);
+        Ok((b, events))
+    }
+    pub async fn gemini_preview(&self, id: &str, cursor: Option<&str>) -> Result<Thread> {
+        let g = self.gemini.as_ref().context("no catalog")?;
+        let h = g.history.clone().context("no history")?;
+        let standalone = self.acp;
+        if cursor.is_none()
+            && (self.gemini_child().is_some() || (standalone && self.sleeping.is_none()))
+        {
+            anyhow::bail!("live session")
+        }
+        let sid = id.strip_prefix("agy:").unwrap_or(id).to_string();
+        let before = cursor.map(str::to_owned);
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.try_send(h.preview(&sid, before.as_deref(), standalone));
+        });
+        rx.recv().await?
+    }
+    pub async fn search_gemini(&self, id: &str, query: &str) -> Result<Vec<String>> {
+        let mut found = vec![];
+        let mut before = None;
+        let query = query.to_lowercase();
+        loop {
+            let t = self.gemini_preview(id, before.as_deref()).await?;
+            for turn in t.turns {
+                if turn.items.iter().any(|item|match item{
+                   ThreadItem::UserMessage{content,..}=>content.iter().any(|v| matches!(v,UserInput::Text{text} if text.to_lowercase().contains(&query))),
+                   ThreadItem::AgentMessage{text,..}=>text.to_lowercase().contains(&query),
+                   _=>false,
+                }){found.push(turn.id);}
+            }
+            if t.older_cursor.is_none() || found.len() >= 250 {
+                break;
+            }
+            before = t.older_cursor;
+        }
+        Ok(found)
+    }
+    pub async fn warm_gemini(&self, id: &str) -> Result<()> {
+        let g = self.gemini.as_ref().context("Gemini unavailable")?;
+        if self.acp && self.sleeping.is_none() {
+            return Ok(());
+        }
+        let child = self.start_gemini(g).await?;
+        if !id.is_empty() && (self.acp || belongs(id)) {
+            let _guard = g.configure.lock().await;
+            let _: Value = child
+                .request_inner(
+                    "lite/ensure",
+                    json!({"threadId":id.strip_prefix("agy:").unwrap_or(id)}),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     pub fn enable_gemini(&mut self, exe: PathBuf) {
         if exe.is_absolute() && exe.is_file() {
             let history = gemini_history::History::local();
@@ -118,6 +183,7 @@ impl Bridge {
                 exe,
                 cached: Default::default(),
                 child: Default::default(),
+                touched: Arc::new(Mutex::new(std::time::Instant::now())),
                 start: async_lock::Mutex::new(()),
                 configure: async_lock::Mutex::new(()),
             }));
@@ -129,6 +195,30 @@ impl Bridge {
     /// Off the UI thread, on picker open or when Gemini is the user's default.
     pub fn discover_gemini(&self) -> Vec<Choice> {
         let Some(g) = &self.gemini else { return vec![] };
+        let cache = g
+            .exe
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(|p| p.join("CodexLite/agy-models.json"));
+        if let Some(path) = &cache
+            && let Ok(m) = path.metadata()
+            && m.len() < 65536
+            && m.modified().is_ok_and(|v| {
+                v.elapsed().is_ok_and(|t| t.as_secs() < 86400)
+                    && g.exe
+                        .metadata()
+                        .and_then(|f| f.modified())
+                        .is_ok_and(|stamp| stamp <= v)
+            })
+            && let Ok(bytes) = std::fs::read(path)
+            && let Ok(rows) = serde_json::from_slice::<Vec<Choice>>(&bytes)
+            && !rows.is_empty()
+            && rows.iter().all(|m| m.id.starts_with("agy:gemini-"))
+        {
+            *g.cached.lock() = rows.clone();
+            return rows;
+        }
         let Ok(mut cmd) = command(&g.exe)
             .arg("models")
             .stdin(Stdio::null())
@@ -159,6 +249,15 @@ impl Bridge {
         };
         if ok && let Ok(bytes) = reader.join() {
             let rows = parse_models(&String::from_utf8_lossy(&bytes));
+            if !rows.is_empty()
+                && let Some(path) = cache
+                && let Ok(bytes) = serde_json::to_vec(&rows)
+            {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(path, bytes);
+            }
             *g.cached.lock() = rows.clone();
             return rows;
         }
@@ -167,6 +266,7 @@ impl Bridge {
 
     async fn start_gemini(&self, g: &Gemini) -> Result<Arc<Bridge>> {
         let _guard = g.start.lock().await;
+        *g.touched.lock() = std::time::Instant::now();
         if let Some(child) = g
             .child
             .lock()
@@ -186,14 +286,23 @@ impl Bridge {
             events: self.event_subscribers.clone(),
             subscribers: self.subscribers.clone(),
         };
+        let standalone = self.acp;
+        let touch = g.touched.clone();
         std::thread::spawn(move || {
             while let Ok(mut event) = events.recv_blocking() {
+                *touch.lock() = std::time::Instant::now();
                 match &mut event {
                     Event::Request { id, params, .. } => {
                         *id = format!("agy:{id}").into();
-                        namespace(params);
+                        if !standalone {
+                            namespace(params);
+                        }
                     }
-                    Event::Notification { params, .. } => namespace(params),
+                    Event::Notification { params, .. } => {
+                        if !standalone {
+                            namespace(params)
+                        }
+                    }
                     Event::Closed => break,
                 }
                 sink.event(event)
@@ -203,6 +312,31 @@ impl Bridge {
         child.request_inner::<_, Value>("initialize", init).await?;
         let child = Arc::new(child);
         *g.child.lock() = Some(child.clone());
+        let delay = deferred::delay();
+        if !delay.is_zero() {
+            let session = Arc::downgrade(&g.child);
+            let current = Arc::downgrade(&child);
+            let touch = g.touched.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let wait = delay.saturating_sub(touch.lock().elapsed());
+                    std::thread::sleep(wait.max(std::time::Duration::from_secs(1)));
+                    let Some(slot) = session.upgrade() else { break };
+                    let mut slot = slot.lock();
+                    let Some(b) = slot.as_ref() else { break };
+                    if !std::ptr::eq(current.as_ptr(), Arc::as_ptr(b)) {
+                        break;
+                    }
+                    if touch.lock().elapsed() >= delay
+                        && Arc::strong_count(b) == 1
+                        && b.backend.lock().inactive()
+                    {
+                        slot.take();
+                        break;
+                    }
+                }
+            });
+        }
         Ok(child)
     }
 
@@ -216,7 +350,7 @@ impl Bridge {
             .history
             .as_ref()
             .context("Gemini の履歴フォルダーを利用できません")?;
-        let live = if self.acp {
+        let live = if self.acp && self.sleeping.is_none() {
             None
         } else {
             Some(self.start_gemini(g).await?)
@@ -275,7 +409,7 @@ impl Bridge {
             .context("Antigravity が利用できません。agy login を確認してください")?;
         let p = &mut msg["params"];
         if method == "thread/start" {
-            let live = if self.acp {
+            let live = if self.acp && self.sleeping.is_none() {
                 None
             } else {
                 Some(self.start_gemini(g).await?)
@@ -296,9 +430,9 @@ impl Bridge {
             result["thread"]["reasoningEffort"] = p["effort"].clone();
             return Ok(result);
         }
-        let live = if self.acp {
+        let live = if self.acp && self.sleeping.is_none() {
             None
-        } else if matches!(method, "thread/read" | "thread/resume") {
+        } else if matches!(method, "thread/read" | "thread/resume" | "turn/start") {
             Some(self.start_gemini(g).await?)
         } else {
             Some(
@@ -320,13 +454,27 @@ impl Bridge {
             .to_owned();
         p["threadId"] = id.clone().into();
         if method == "turn/start" {
+            let _lock = g.configure.lock().await;
+            let saved: Value = child
+                .request_inner("lite/ensure", json!({"threadId":id}))
+                .await?;
+            if self.acp && !p["model"].as_str().is_some_and(belongs) {
+                return child.request_message(method, msg).await;
+            }
+            if p["model"] == "agy:gemini-restore" {
+                let model = saved["thread"]["model"]
+                    .as_str()
+                    .filter(|m| m.starts_with("gemini-"))
+                    .context("Gemini のモデルを選択してください")?;
+                p["model"] = format!("agy:{model}").into();
+                p["effort"] = saved["thread"]["reasoningEffort"].clone();
+            }
             let model = p["model"]
                 .as_str()
                 .and_then(|m| m.strip_prefix("agy:"))
                 .context("Gemini モデルを選択してください")?;
             let effort = p["effort"].as_str().unwrap_or("medium");
             // Do not prompt a default model if either selection is unavailable.
-            let _lock = g.configure.lock().await;
             for (key, value) in [("model", model), ("thought_level", effort)] {
                 let reply: Value = child
                     .request_inner(
@@ -342,7 +490,9 @@ impl Bridge {
             return child.request_message(method, msg).await;
         }
         let mut result: Value = child.request_message(method, msg).await?;
-        namespace(&mut result);
+        if !self.acp {
+            namespace(&mut result);
+        }
         Ok(result)
     }
 }

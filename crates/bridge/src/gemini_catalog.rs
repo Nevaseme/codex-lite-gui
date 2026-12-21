@@ -8,10 +8,11 @@ use std::time::Duration;
 
 #[derive(Clone)]
 pub(super) struct Catalog {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     // The ACP backend and the sidebar share this routing information. Never
     // write discovered sessions into the user's Lite index just by listing them.
     sessions: Arc<Mutex<HashMap<String, Entry>>>,
+    snapshot: Arc<Mutex<Option<([u128; 3], HashSet<String>)>>>,
 }
 struct Entry {
     cwd: PathBuf,
@@ -31,6 +32,7 @@ impl Catalog {
         Self {
             root,
             sessions: Default::default(),
+            snapshot: Default::default(),
         }
     }
 
@@ -39,15 +41,28 @@ impl Catalog {
     }
 
     pub(super) fn extend(&self, rows: &mut HashMap<String, Value>) {
-        // Use a fresh snapshot on every sidebar refresh, including after
-        // deletions. Keep Lite's choice of model and effort when IDs coincide.
-        let Ok((entries, archived)) = self.scan() else {
-            return;
-        };
-        for id in archived {
-            rows.remove(&id);
+        // Writers may only touch the WAL. Directory changes also invalidate deletions.
+        let times = [
+            "conversation_summaries.db",
+            "conversation_summaries.db-wal",
+            "conversations",
+        ]
+        .map(|p| crate::deferred::stamp(&self.root.join(p)));
+        let mut snapshot = self.snapshot.lock();
+        if snapshot.as_ref().is_none_or(|(last, _)| *last != times) {
+            let Ok((entries, archived)) = self.scan() else {
+                *snapshot = None;
+                self.sessions.lock().clear();
+                return;
+            };
+            *self.sessions.lock() = entries;
+            *snapshot = Some((times, archived));
         }
-        for (id, entry) in &entries {
+        for id in &snapshot.as_ref().unwrap().1 {
+            rows.remove(id);
+        }
+        let entries = self.sessions.lock();
+        for (id, entry) in entries.iter() {
             if let Some(row) = rows.get_mut(id) {
                 if row["updatedAt"].as_i64().unwrap_or(0) < entry.updated {
                     row["updatedAt"] = entry.updated.into();
@@ -56,7 +71,6 @@ impl Catalog {
                 rows.insert(id.clone(), entry.header(id));
             }
         }
-        *self.sessions.lock() = entries;
     }
 
     fn scan(&self) -> Result<(HashMap<String, Entry>, HashSet<String>)> {

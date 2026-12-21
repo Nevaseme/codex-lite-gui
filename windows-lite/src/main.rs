@@ -220,6 +220,24 @@ fn client(s: UnixStream, id: usize, h: &relay::Shared) -> io::Result<()> {
     if let Some(action) = first["lite"].as_str() {
         let answer = match action {
             "catalog" | "invoke" => chat_tools::call(h, &first),
+            "sleep" => {
+                let allowed = h.lock().unwrap().may_sleep(1);
+                if allowed
+                    && let Ok(mut rpc) = mobile::Rpc::connect(&shared::socket()?, Duration::from_millis(500))
+                    && let Ok(ids) = idle::sleep_candidates(&mut rpc)
+                {
+                    let mut hub = h.lock().unwrap();
+                    if hub.may_sleep(2) && hub.idle.known_released(&ids) {
+                        // Acknowledge while holding the hub lock. A concurrent
+                        // attachment cannot slip between the check and shutdown.
+                        writeln!(out,"{}", json!({"ok":true}))?;
+                        hub.ending=true;
+                        hub.idle.wake();
+                        return Ok(());
+                    }
+                }
+                json!({"ok":false})
+            }
             "mobile" => mobile::enable(h, &first),
             "mobile-off" => {
                 h.lock().unwrap().mobile = None;

@@ -582,11 +582,10 @@ pub(crate) fn connect(cwd: &Path) -> Result<(Bridge, Receiver<Event>)> {
     if let Some(mut command) = bridge::try_acp_command()? {
         command.current_dir(cwd);
         let exe = std::path::PathBuf::from(command.get_program());
-        let (mut bridge,events)=Bridge::spawn_acp(command)?;
         if std::env::var("CODEX_LITE_AGENT").as_deref()==Ok("antigravity") {
-            bridge.enable_gemini(exe);
+            return Bridge::standalone_gemini(exe)
         }
-        Ok((bridge,events))
+        Bridge::spawn_acp(command)
     } else {
         #[cfg(windows)]
         if !qa::ENABLED {

@@ -324,6 +324,8 @@ pub struct ThreadView {
     /// pressed control must keep its focus across that.
     turn_focus: RefCell<HashMap<String, gpui::Entity<crate::focus::ControlFocus>>>,
     mcp_images: items::McpImages,
+    previous_scroll: Pixels,
+    memory_sample: Option<(std::time::Instant,bool)>,
     /// Open disclosures: turns whose `Worked for` is expanded, by turn id, and activity groups
     /// whose rows show, by the id of their first item.
     expanded: HashSet<String>,
@@ -923,6 +925,8 @@ impl ThreadView {
             patch_output: HashMap::new(),
             turn_focus: RefCell::default(),
             mcp_images: RefCell::default(),
+            previous_scroll:px(0.),
+            memory_sample:None,
             expanded: HashSet::new(),
             expansions: RefCell::default(),
             pending_question: None,
@@ -1270,6 +1274,7 @@ impl ThreadView {
         turns.append(&mut self.turns);
         self.turns = turns;
         self.older_cursor = cursor;
+        self.previous_scroll=px(0.);
         self.loading_older = false;
         if let Some(find) = &mut self.find {
             find.dirty = true;
@@ -3271,6 +3276,18 @@ impl Render for ThreadView {
         let view = self.scroll.bounds().size.height;
         let offset = self.scroll.offset().y.min(px(0.)).max(-max);
         let following_bottom = offset <= -max + px(1.);
+        #[cfg(windows)]
+        if self.memory_sample.is_none_or(|(t,_)|t.elapsed().as_secs()>=3){
+            self.memory_sample=Some((std::time::Instant::now(),memory_pressure()));
+        }
+        let pressure=self.memory_sample.is_some_and(|(_,v)|v);
+        if cfg!(windows) && !self.loading_older && offset>self.previous_scroll
+            && !following_bottom && view>px(0.) && -offset < view * if pressure {0.25}else{0.8}
+            && self.older_cursor.as_deref().is_some_and(|s|s.starts_with("lite-"))
+            && self.older_anchor.borrow().is_none() && !selecting && self.find.is_none(){
+                cx.emit(LoadOlderTurns);
+        }
+        self.previous_scroll=offset;
         // A new chat's running first turn is laid out at the top: it only looks like it follows
         // the bottom because it did not overflow yet, and the jump would hide the first message.
         let new_chat_top = offset == px(0.)
@@ -3300,7 +3317,15 @@ impl Render for ThreadView {
                     && turn.status != TurnStatus::InProgress)
                     .then(|| laid_out.turns.get(&turn.id))
                     .flatten()
-                    .filter(|&&(top, h)| far(top + offset, h, view));
+                    .filter(|&&(top, h)| if pressure {
+                        top+offset+h < -view/4. || top+offset > view*1.25
+                    }else{far(top + offset, h, view)});
+                if stand_in.is_some() && !self.mcp_images.borrow().is_empty(){
+                    let mut cache=self.mcp_images.borrow_mut();
+                    for item in &turn.items{
+                        if let ThreadItem::McpToolCall{id,..}=item{cache.remove(id);}
+                    }
+                }
                 let body = match stand_in {
                     Some(&(_, h)) => div().h(h),
                     None => {
@@ -4305,6 +4330,17 @@ fn dither(x: u32, y: u32) -> f32 {
     let y = y ^ x;
     let m = (y & 1) << 5 | (x & 1) << 4 | (y & 2) << 2 | (x & 2) << 1 | (y & 4) >> 1 | (x & 4) >> 2;
     m as f32 * (2. / 128.) - 63. / 128.
+}
+
+#[cfg(windows)]
+fn memory_pressure()->bool{
+    #[repr(C)]
+    struct Status{length:u32,load:u32,total:u64,available:u64,other:[u64;5]}
+    #[link(name="kernel32")]
+    unsafe extern "system"{fn GlobalMemoryStatusEx(s:*mut Status)->i32;}
+    let mut s=Status{length:std::mem::size_of::<Status>() as u32,load:0,total:0,available:0,other:[0;5]};
+    // SAFETY: the initialized out parameter matches MEMORYSTATUSEX on Windows.
+    unsafe{GlobalMemoryStatusEx(&mut s)!=0 && (s.load>=85 || s.available<1536*1024*1024)}
 }
 
 /// Whether a box at `top` (scroller viewport px) of height `h` lies more than half a viewport

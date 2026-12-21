@@ -900,11 +900,24 @@ impl Root {
         )
         .detach();
         #[cfg(windows)]
-        cx.subscribe_in(&thread_composer, window,
-            |this, composer, _: &ui::composer::DraftActivity, window, cx| {
-                let id = composer.read(cx).thread_id().to_owned();
-                if !composer.read(cx).gemini_selected() { this.warm_draft(&id, window, cx); }
+        for composer in [&home_composer,&thread_composer] {
+            cx.subscribe_in(composer,window,|this,composer,_:&ui::composer::DraftActivity,window,cx|{
+                if !this.ready || this.crashed || this.host_id!="local" || std::env::var_os("CODEX_LITE_NO_PREWARM").is_some(){return}
+                let id=composer.read(cx).thread_id().to_owned();
+                let google=composer.read(cx).gemini_selected() || this.bridge.is_acp();
+                if !google && !id.is_empty() && !bridge::gemini::belongs(&id) {
+                    this.warm_draft(&id,window,cx);
+                    return
+                }
+                let key=format!("{google}/{id}");
+                if this.draft_pulse.as_ref().is_some_and(|(k,t)| k==&key && t.elapsed()<std::time::Duration::from_secs(1)){return;}
+                this.draft_pulse=Some((key,std::time::Instant::now()));
+                let b=this.bridge.clone();
+                if google{
+                    cx.background_spawn(async move{let _=b.warm_gemini(&id).await;}).detach();
+                }else{b.warm_codex();}
             }).detach();
+        }
         for composer in [&home_composer, &thread_composer] {
             cx.subscribe_in(composer, window, |this, composer, command: &ui::composer::SlashCommand, window, cx| {
                 match command {
@@ -1660,7 +1673,7 @@ impl Root {
                 connections::startup(this, cx);
                 chronicle::reconcile_on_launch(this, cx);
                 #[cfg(target_os = "windows")]
-                if !acp {
+                if !acp && !bridge.browsing() {
                     this.check_windows_sandbox_readiness(cx);
                 }
                 this.select_route(cx);
@@ -9008,6 +9021,56 @@ impl Root {
                 "thread/unarchived" => {
                     self.refresh_threads(cx);
                     self.refresh_automation_unreads(cx);
+                }
+                "lite/sleep" => { self.loaded.clear(); }
+                "lite/awake" => {
+                    #[cfg(windows)]
+                    self.check_windows_sandbox_readiness(cx);
+                    let provider=self.bridge.clone();
+                    let cwd=self.cwd.clone();
+                    cx.spawn(async move|root,cx|{
+                        let Ok(profiles)=permissions::list_profiles(&provider,&cwd,true).await else{return};
+                        let _=root.update(cx,|r,cx|{
+                            if !Arc::ptr_eq(&r.bridge,&provider){return}
+                            let mut editors=r.thread_composers();
+                            editors.push(r.home.read(cx).composer.clone());
+                            for editor in editors{
+                                editor.update(cx,|c,cx|c.set_permission_profiles(&profiles,&r.config,cx));
+                            }
+                            if let Some(page)=r.settings_page.as_ref(){
+                                page.update(cx,|page,cx|page.configure_defaults(&profiles,host::LocalHost::lite_file_targets(),cx));
+                            }
+                            r.permission_profiles=profiles;
+                        });
+                    }).detach();
+                    let mut all=self.thread_composers();
+                    all.push(self.home.read(cx).composer.clone());
+                    for c in all { self.refresh_hook_review(self.cwd.clone(),c,cx); }
+                }
+                "lite/catalog" => {
+                    let value=&params["value"];
+                    match params["key"].as_str(){
+                        Some("account/read")=>if let Ok(a)=AccountReadResponse::deserialize(value){self.set_account(Some(&a),cx);},
+                        Some("model/list")=>if let Ok(catalog)=ModelCatalog::deserialize(value){
+                            let rows:Vec<Model>=catalog.data.into_iter().map(|e|e.model).collect();
+                            if rows.iter().any(|m|!m.hidden){
+                                let mut all=self.thread_composers();
+                                all.push(self.home.read(cx).composer.clone());
+                                for c in all{c.update(cx,|c,cx|c.refresh_catalog(&rows,cx));}
+                                self.models=rows;
+                            }
+                        },
+                        Some("skills/list"|"collaborationMode/list")=>{
+                            let mut all=self.thread_composers();
+                            all.push(self.home.read(cx).composer.clone());
+                            let skills=params["key"]=="skills/list";
+                            if skills{self.skills=value.clone();}else{self.collaboration_modes=value.clone();}
+                            for c in all{c.update(cx,|c,cx|{
+                                if skills{c.set_slash_skills(value,cx);}else{c.set_collaboration_modes(value,cx);}
+                            });}
+                        }
+                        _=>{}
+                    }
                 }
                 "lite/geminiHistoryWarning" => {
                     self.toast(Toast::danger("Gemini の履歴一覧を保存できませんでした。保存先を確認してください"), cx);

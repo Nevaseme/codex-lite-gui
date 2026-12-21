@@ -329,6 +329,10 @@ impl Hub {
             || !self.active.is_empty()
             || self.calls.values().any(|c| c.starting_thread.is_some())
     }
+    pub fn may_sleep(&self,clients:usize)->bool{
+        !self.busy() && self.safe_to_release(clients) && self.peers.len()==clients
+            && self.warming.is_none() && self.idle.drained()
+    }
     pub fn control(&mut self, action: &str, arg: &Value) -> Value {
         match action {
             "quit" if !self.busy() || arg["force"] == true => {
@@ -577,6 +581,23 @@ mod tests {
         h.incoming(json!({"id":0,"result":{}}));
         rx.recv().unwrap();
         (h, rx)
+    }
+    #[test]
+    fn sleeping_needs_a_single_owner_and_no_active_work() {
+        let (mut h, _rx) = server();
+        let _owner = client(&mut h, 1);
+        assert!(h.may_sleep(1));
+        let _other = client(&mut h, 2);
+        assert!(!h.may_sleep(1));
+        h.disconnect(2);
+        h.waiting.insert("a".into(), json!({}));
+        assert!(!h.may_sleep(1));
+        h.waiting.clear();
+        h.active.insert("task".into(),"turn".into());
+        assert!(!h.may_sleep(1));
+        h.active.clear();
+        h.idle.observe("thread/realtime/start","01234567-1234-4321-9876-0123456789ab");
+        assert!(!h.may_sleep(1));
     }
     #[test]
     fn firebase_scope_is_only_the_requested_start_or_resume() {

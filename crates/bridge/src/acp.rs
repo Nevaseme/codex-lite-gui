@@ -93,6 +93,12 @@ impl Acp {
 }
 
 impl Backend for Acp {
+    fn inactive(&self)->bool{
+        let s=self.0.lock();
+        s.calls.is_empty() && s.permissions.is_empty() && s.replays.is_empty()
+        && (s.sessions.is_empty() || (s.can_load && s.sessions.iter().all(|v| v.started.is_none()
+           && v.thread["id"].as_str().and_then(|id|s.history.as_ref()?.find(id).ok().flatten()).is_some())))
+    }
     fn enable_history(&mut self, history: History) {
         self.0.lock().history = Some(history);
     }
@@ -179,7 +185,8 @@ impl State {
                     .collect();
                 Ok(json!({ "data": data, "nextCursor": null }))
             }
-            "thread/read" | "thread/resume" => match self.index(params["threadId"].as_str()) {
+            "lite/ensure" | "thread/read" | "thread/resume" => match self.index(params["threadId"].as_str()) {
+                Some(i) if method=="lite/ensure"=>Ok(json!({"thread":header(&self.sessions[i].thread)})),
                 Some(i) => Ok(json!({ "thread": self.sessions[i].thread })),
                 None if self.history.is_some() => {
                     let sid = params["threadId"].as_str().unwrap_or_default();

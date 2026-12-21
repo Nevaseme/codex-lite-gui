@@ -78,6 +78,15 @@ impl Drop for Writer {
 }
 
 pub fn connect(cwd: &std::path::Path) -> anyhow::Result<(Bridge, async_channel::Receiver<Event>)> {
+    let path=shared::socket()?;
+    if let Ok(socket)=UnixStream::connect(&path) {
+        // Reattach to existing work (including an active phone) immediately.
+        return Ok(Bridge::from_live_io(socket.try_clone()?,Writer(socket)));
+    }
+    let dir=cwd.to_owned();
+    Bridge::deferred(cwd.to_owned(),move||open(&dir),||shared::control(json!({"lite":"sleep"})).is_ok_and(|v|v["ok"]==true))
+}
+fn open(cwd:&std::path::Path)->anyhow::Result<(UnixStream,Writer)>{
     let path = shared::socket()?;
     let socket = match UnixStream::connect(&path) {
         Ok(s) => s,
@@ -101,11 +110,11 @@ pub fn connect(cwd: &std::path::Path) -> anyhow::Result<(Bridge, async_channel::
                 if start.elapsed() > Duration::from_secs(6) {
                     anyhow::bail!("Codex session unavailable: {:?}", child.try_wait()?)
                 }
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
     };
-    Ok(Bridge::from_live_io(socket.try_clone()?, Writer(socket)))
+    Ok((socket.try_clone()?, Writer(socket)))
 }
 const ICON: u32 = 0xCEA;
 const CALLBACK: u32 = WM_APP + 219;
