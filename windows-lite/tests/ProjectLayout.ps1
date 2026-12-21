@@ -1,8 +1,9 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed")][string]$Navigation="",[string]$MetricFile)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt)
 $ErrorActionPreference='Stop'
-if (Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue) {throw 'Lite already open'}
+$running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
+if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
 $agent=(Get-Item -LiteralPath "$Build/codex-session.exe").FullName
 $bin=(Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName
 $env:CODEX_BIN=(Get-Item -LiteralPath $Fixture).FullName
@@ -33,6 +34,13 @@ $env:APPDATA="$root/app"
 $env:CODEX_HOME="$root/home"
 $env:CODEX_GPUI_CWD=$root.FullName
 $env:CODEX_LITE_TRACE_METHODS='1'
+if($Navigation -eq 'SignedOut'){$env:LITE_LOGIN_REQUIRED='1'}
+if($Navigation -in 'Models','Provider','SignedOut'){
+    $env:LITE_MODELS="$root/models"
+    $env:LITE_ACP_LOG="$root/events"
+    $null=New-Item -ItemType Directory -Path "$env:LOCALAPPDATA/agy/bin"
+    Copy-Item -LiteralPath $AgentFixture -Destination "$env:LOCALAPPDATA/agy/bin/agy.exe"
+}
 if($Navigation -eq 'Controls'){$env:LITE_PERMISSION_PROBE=Join-Path $root 'permission'}
 if($Navigation -eq 'Speed'){$env:LITE_SPEED_PROBE=Join-Path $root 'speed'}
 $d=New-Item -ItemType Directory -Path "$env:APPDATA/codex-gpui"
@@ -59,7 +67,7 @@ function Get-TestElements {
     $owner.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
 }
 function Get-TestRect([string]$pattern) {
-    for($attempt=0;$attempt -lt 15;$attempt++){
+    for($attempt=0;$attempt -lt $(if($pattern -match "Gemini"){70}else{15});$attempt++){
         foreach($e in (Get-TestElements)) {
             if($e.Current.Name -match $pattern -and !$e.Current.IsOffscreen -and $e.Current.BoundingRectangle.Width -gt 4){
                 return $e.Current.BoundingRectangle
@@ -123,6 +131,7 @@ function Confirm-Layout([string]$order,[string]$paused) {
 }
 function Open-LayoutWindow {
     $params=@{}
+    if($AgentOnly){$params.ArgumentList='--gemini'}
     if($CheckWsl){$params.ArgumentList='codex://settings/connections/ssh'}
     $script:ui=Start-Process -FilePath $bin @params -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardError "$root/gui-$cycle.log"
     $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -143,6 +152,7 @@ function Close-LayoutWindow {
 }
 Write-Host $root.Name
 try{
+    if(!$AgentOnly){
     $service=Start-Process -FilePath $agent -ArgumentList '--serve' -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardError "$root/methods.log"
     for($i=0;$i -lt 45;$i++){
         Start-Sleep -Milliseconds 250
@@ -151,6 +161,7 @@ try{
         if($s.ready){break}
     }
     if(!$s.ready -or $s.pid -ne $service.Id -or $s.clients -or $s.busy){throw 'Not a clean test session'}
+    }
     $cycle=1
     Open-LayoutWindow
     if ($MetricFile) {
@@ -174,6 +185,80 @@ try{
     }
     if ($Navigation) {
         switch ($Navigation) {
+            SignedOut {
+                $null=Get-TestRect '^モデル：Gemini Helium$'
+                if((Get-Content $env:LITE_ACP_LOG -Raw) -match 'initialized|answered'){throw 'Model called without sending'}
+                Write-Host 'Gemini ready without an OpenAI sign-in'
+            }
+            Provider {
+                Invoke-TestClick '^(設定を開く|Open settings)$'
+                Invoke-TestClick '^Gemini$'
+                if((Get-Content "$d/host-settings.json" -Raw|ConvertFrom-Json).'lite-start-provider' -ne 'gemini'){throw 'Gemini startup preference not saved'}
+                Close-LayoutWindow
+                $cycle++
+                Open-LayoutWindow
+                $null=Get-TestRect '^モデル：Gemini Helium$'
+                Invoke-TestClick '^(設定を開く|Open settings)$'
+                Invoke-TestClick '^Codex$'
+                if((Get-Content "$d/host-settings.json" -Raw|ConvertFrom-Json).'lite-start-provider' -ne 'codex'){throw 'Codex startup preference not saved'}
+                Close-LayoutWindow
+                $cycle++
+                Open-LayoutWindow
+                $null=Get-TestRect '^モデル：Test Model$'
+                Write-Host 'Both startup preferences survived restart'
+            }
+            Models {
+                function Send-ModelText([string]$message) {
+                    foreach($ch in $message.ToCharArray()){
+                        if([WindowSmoke]::Find($ui.Id) -ne $hwnd -or ![WindowSmoke]::PostMessage($hwnd,0x102,[int]$ch,1)){throw 'Window changed'}
+                    }
+                    Start-Sleep -Milliseconds 400
+                    Invoke-TestClick '^(Send|送信)$'
+                }
+                function Select-Model([string]$name) {
+                    Invoke-TestClick '^モデル：'
+                    Invoke-TestClick '^モデルを選択$'
+                    Invoke-TestClick ('^'+$name+'$')
+                    Invoke-TestClick '^モデル：'
+                    $null=Get-TestRect ('^モデル：'+$name+'$')
+                }
+                function Complete-Handoff([string]$provider,[string]$selection) {
+                    $null=Get-TestRect ("^"+$provider+"（.+）へ切り替えますか")
+                    $btn=Get-TestElements |Where-Object {$_.Current.Name -eq $selection -and $_.Current.ProcessId -eq $ui.Id}| Select-Object -First 1
+                    if(!$btn){throw 'No transfer button'}
+                    if($btn.Current.ClassName -ne 'CCPushButton' -or !$btn.Current.NativeWindowHandle){throw 'Expected a Windows TaskDialog button'}
+                    if(![WindowSmoke]::PostMessage([IntPtr]$btn.Current.NativeWindowHandle,0xF5,0,0)){throw 'Could not click the test button'}
+                    Start-Sleep -Milliseconds 1300
+                }
+                if(!$AgentOnly -and (Test-Path $env:LITE_ACP_LOG)){throw 'Antigravity loaded before picker'}
+                Select-Model 'Gemini Hydrogen'
+                if(!$AgentOnly -and ((Get-Content $env:LITE_ACP_LOG -Raw) -match 'initialized|answered')){throw 'Agent connected before send'}
+                Send-ModelText 'Reply with LITE_ACP_OK only. No tools.'
+                for($i=0;$i -lt 100 -and ((Get-Content $env:LITE_ACP_LOG -Raw) -notmatch 'answered');$i++){Start-Sleep -Milliseconds 300}
+                $events=Get-Content $env:LITE_ACP_LOG -Raw
+                if($events -notmatch 'config gemini-4-hydrogen (low|medium)' -or $events -notmatch 'answered'){throw "Missing configuration or response $events"}
+                $null=Get-TestRect '^モデル：Gemini Hydrogen$'
+                Write-Host 'Verified Gemini Hydrogen and effort with streaming reply'
+                if($AgentOnly -or $SinglePrompt){return}
+                Select-Model 'Test Model'
+                Send-ModelText 'BACK_TO_CODEX'
+                Complete-Handoff 'Codex' 'キャンセル'
+                if(Test-Path $env:LITE_MODELS){throw 'Unexpected send after cancellation'}
+                Invoke-TestClick '^(Send|送信)$'
+                Complete-Handoff 'Codex' '履歴も含めて送信'
+                if(!(Test-Path $env:LITE_MODELS)){throw 'Missing Gemini history'}
+                Write-Host 'Verified cancel, draft and Gemini to Codex'
+                Select-Model 'Gemini Helium'
+                Send-ModelText 'ROUNDTRIP'
+                Complete-Handoff 'Gemini' '履歴も含めて送信'
+                if((Get-Content $env:LITE_ACP_LOG -Raw) -notmatch 'codex-to-gemini'){throw 'Missing Codex history'}
+                Write-Host 'Verified Codex to Gemini'
+                Select-Model 'Test Model'
+                Send-ModelText 'NEW_ONLY'
+                Complete-Handoff 'Codex' '今回の入力だけ'
+                if((Get-Content $env:LITE_MODELS -Raw) -ne 'draft-only'){throw 'Draft-only selection failed'}
+                Write-Host 'Verified send without history'
+            }
             Speed {
                 Invoke-TestClick '^(設定を開く|Open settings)$'
                 $marker=Get-TestRect '^(一般|General)$'
@@ -290,6 +375,7 @@ try{
             Settings {
                 Invoke-TestClick '^(設定を開く|Open settings)$'
                 $null=Get-TestRect '^(一般|General)$'
+                if (@(Get-TestElements|Where-Object {$_.Current.Name -match "未対応|Unavailable in Lite|Show predictions|Plain text composer|Confetti cannon|Audio visualizer"}).Count){throw "Unsupported controls exposed"}
             }
             Profile {
                 Invoke-TestClick '^(プロフィール|Profile)$'

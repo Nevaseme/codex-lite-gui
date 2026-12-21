@@ -4,7 +4,7 @@ Windows 11 x64 向けの軽量な Codex クライアント。Rust と GPUI で�
 
 ## 使い方
 
-1. ビルド済みの場合はフォルダーを丸ごと展開します。`codex-lite-gui.exe` と `codex-session.exe` は同じ場所に置きます。既存の Codex ログインを利用します。
+1. ビルド済みの場合は ZIP 内の `Codex-Lite` フォルダーを丸ごと展開します。`codex-lite-gui.exe` と `codex-session.exe` は同じ場所に置きます。既存の Codex ログインを利用します。
 2. `codex-lite-gui.exe` を開き、作業フォルダーを選びます。最初の起動時はプラグインの読み込みに時間がかかることがあります。
 3. 「ファイル」→「設定」→「一般」で「最後の画面を閉じたとき」を選びます。
 
@@ -40,11 +40,23 @@ Windows 版のローカルのサイドバーを「プロジェクト別」にす
 
 「速度」は Codex の共通設定 `service_tier` に保存します。利用できる速度や消費量はアカウントとモデルによって変わります。
 
-### Antigravity CLI で対話する
+### モデル欄で Codex と Gemini を使う
+
+Windows では同じ `codex-lite-gui.exe`、同じ入力欄から選択できます。別のアプリをインストールする必要はありません。Google のサービスを利用する場合は、下記の Antigravity CLI が必要です。
+
+- 入力欄下部のモデル名をクリックし、推論強度の上にあるモデル名をもう一度クリックします。Lite は `agy models` の結果をまとめて表示します。モデル名と推論強度を選び、メニューを閉じて入力します。候補の表示だけでは会話を送信しません。
+- 「設定 → 一般 → 起動時のサービス」で Codex または Gemini を選ぶと、次の起動から新しい会話に適用されます。Gemini で始める場合は一覧の先頭の Gemini モデルが選択されます。公式 Codex の設定や既存の会話の送信先は変わりません。
+- 通常の Lite では Gemini に初めて送信するときに `agy acp` を起動します。モデルと強度の確認が失敗した場合、他のモデルへ自動的に送信しません。Gemini で利用できるモデルはアカウントや CLI のバージョンにより変わります。
+- 既存の会話でサービスを変更して送信すると、同じ作業フォルダーで新しい会話を作成します。「キャンセル」「今回の入力だけ」「履歴も含めて送信」から選んでください。履歴は双方の入力と回答のテキストを引用します。本文に書かれたソース、パス、機密情報も含みます。画像、添付データ、ツール実行記録、進捗メッセージは含めません。256 KiB を超える履歴は自動で切り詰めず、送信を中止します。元の会話は残ります。
+- Gemini の会話はテキストに対応し、Lite と ACP の接続を閉じるまで再表示できます。終了後の Gemini 会話の再開、スマホからの Gemini 操作、Codex のツールや権限設定の引き継ぎはサポートしていません。
+- Windows の一般設定では、予測入力、プレーンテキスト入力、Pages の句読点・全幅・本文サイズ、紙吹雪、音声ビジュアライザーを非表示にしています。
+
+### Antigravity CLI だけで起動する
 
 1. [Google の Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) を導入し、必要な場合は `agy login` でサインインします。CLI 本体は Lite の配布物に含まれません。
-2. Lite の「ファイル → Antigravity でフォルダーを開く…」を選び、作業するローカルフォルダーを指定します。標準の `%LOCALAPPDATA%\agy\bin\agy.exe` を使います。
-3. 別ウィンドウのタイトルに「Antigravity」と表示されます。入力はこのウィンドウの [ACP セッション](https://antigravity.google/docs/cli/acp/) に送られます。通常の Lite を開くだけで Antigravity が起動することはありません。
+2. Codex CLI や OpenAI ログインを使わない場合は、同じ実行ファイルを `./codex-lite-gui.exe --gemini` で起動できます。Codex と相互に切り替える場合は、通常の起動方法を使います。
+3. 作業フォルダーを指定して ACP だけで使いたい場合は Lite の「ファイル → Antigravity でフォルダーを開く…」を選び、作業するローカルフォルダーを指定します。標準の `%LOCALAPPDATA%\agy\bin\agy.exe` を使います。
+4. 別ウィンドウのタイトルに「Antigravity」と表示されます。入力はこのウィンドウの [ACP セッション](https://antigravity.google/docs/cli/acp/) に送られます。通常の Lite で新規会話に Gemini を指定すると、起動時に利用可能なモデルを取得します。
 
 テキスト会話、応答の逐次表示、停止と承認に対応しています。ACP の権限は接続先が管理します。Codex の会話、MCP 設定、スマホ接続は引き継ぎません。ウィンドウを閉じるとその ACP 接続も終了します。次に開くと新しい会話から始まります。
 
@@ -149,7 +161,11 @@ Lite のチャットでは、他のアプリについて「表示中のウィン
 
 ### ビルド
 
-Rust の MSVC ツールチェーン、Visual Studio の「C++ によるデスクトップ開発」、CMake、PowerShell 7 が必要です。リポジトリ直下で `./windows-lite/Build.ps1 -Jobs 2` を実行します。出力先は `target/windows-lite` です。初回は依存関係の取得にインターネット接続が必要です。
+Rust の MSVC ツールチェーン、Visual Studio の「C++ によるデスクトップ開発」、CMake、PowerShell 7 が必要です。リポジトリ直下で `./windows-lite/Build.ps1 -Jobs 2` を実行します。出力先は `target/Lite/build/default` です。Windows Background を含める場合は `target/Lite/build/background` を使います。初回は依存関係の取得にインターネット接続が必要です。
+
+### 開発用の配布先を更新する
+
+このリポジトリで検証済みの `SHA256SUMS` を含む配布フォルダーを用意したら、`./windows-lite/Publish.ps1 -Package <target 配下の配布フォルダー>` を実行します。起動先は `target/Lite/current/codex-lite-gui.exe` に固定されます。実行中のアプリや管理外のファイルがある場合は置き換えません。前回の配布物は `target/Lite/archive` に移し、同一の配布物なら何も変更しません。ZIP の展開先は常に `Codex-Lite/` の下です。
 
 ### 完了済みの会話を引き継ぐ
 

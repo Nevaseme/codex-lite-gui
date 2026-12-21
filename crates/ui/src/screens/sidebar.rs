@@ -1623,7 +1623,10 @@ impl HomeSidebar {
         let ja = crate::ja::enabled();
         let mut row = div().flex_none().flex().items_center().mx(px(10.)).py(px(7.))
             .border_t_1().border_color(t.border).gap(px(4.));
-        if !self.chatgpt_surface() {
+        if std::env::var_os("CODEX_GPUI_ACP").is_some() {
+            let name=if std::env::var("CODEX_LITE_AGENT").as_deref()==Ok("antigravity"){"Gemini"}else{"ACP"};
+            row=row.child(div().flex_1().child(text(name,13.,18.,500.,t.text)));
+        } else if !self.chatgpt_surface() {
             let remaining = cx.try_global::<usage::State>().and_then(|state| {
                 let Load::Ready(limits) = &state.limits else { return None };
                 usage::remaining_label(limits, ja)

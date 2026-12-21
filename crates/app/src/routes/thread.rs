@@ -17,6 +17,9 @@ pub(crate) async fn load_thread(
     resume: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<(Thread, Option<RendererState>)> {
+    if bridge.is_acp() || bridge::gemini::belongs(id) {
+        return Ok((bridge.thread_read(id,true).await?.thread, None));
+    }
     let response: Value = bridge
         .request(
             "thread/read",

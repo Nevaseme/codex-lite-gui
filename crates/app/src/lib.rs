@@ -57,6 +57,7 @@ pub mod fd_limit;
 mod features;
 mod goals;
 pub mod host;
+mod handoff;
 pub mod host_settings;
 pub mod hotkey;
 mod ide_context;
@@ -902,7 +903,7 @@ impl Root {
         cx.subscribe_in(&thread_composer, window,
             |this, composer, _: &ui::composer::DraftActivity, window, cx| {
                 let id = composer.read(cx).thread_id().to_owned();
-                this.warm_draft(&id, window, cx);
+                if !composer.read(cx).gemini_selected() { this.warm_draft(&id, window, cx); }
             }).detach();
         for composer in [&home_composer, &thread_composer] {
             cx.subscribe_in(composer, window, |this, composer, command: &ui::composer::SlashCommand, window, cx| {
@@ -1446,6 +1447,8 @@ impl Root {
     /// for Recents, and a toast says which features work (README `ACP backend`).
     fn connect(&self, window: &Window, cx: &mut Context<Self>) {
         let (bridge, cwd) = (self.bridge.clone(), self.cwd.clone());
+        let preferred=cx.try_global::<host_settings::Settings>()
+            .and_then(|s|s.read_all().get("lite-start-provider").cloned());
         let task = cx.spawn_in(window, async move |this, cx| -> Result<()> {
             let server = bridge
                 .initialize("codex-gpui", env!("CARGO_PKG_VERSION"))
@@ -1511,6 +1514,15 @@ impl Root {
                 (Some(account), threads, catalog?, config?, skills.unwrap_or(Value::Null),
                  profiles, modes.unwrap_or(Value::Null))
             };
+            // No OpenAI login is needed for an available Google session. Keep
+            // explicit Codex sign-in reachable when it is the saved preference.
+            let needs_login=matches!(&account,Some(Ok(a)) if a.account.is_none() && a.requires_openai_auth);
+            let prefer_google=!acp && (preferred.as_ref().is_some_and(|v|v=="gemini")
+                || (preferred.is_none() && needs_login && bridge.gemini_models().is_some()));
+            let google_ready=if prefer_google {
+                let probe=bridge.clone();
+                cx.background_executor().spawn(async move{!probe.discover_gemini().is_empty()}).await
+            }else{false};
             this.update_in(cx, |this, window, cx| {
                 this._update_policy = updater::poll_policy(bridge.clone(), cx);
                 let failed = matches!(account, Some(Err(_)));
@@ -1525,6 +1537,7 @@ impl Root {
                 this.set_account(account.as_ref(), cx);
                 this.set_account_error(failed, cx);
                 if !acp
+                    && !google_ready
                     && !failed
                     && account
                         .as_ref()
@@ -1604,6 +1617,14 @@ impl Root {
                         c.set_permission_profiles(&profiles, &config.config, cx);
                     });
                 }
+                if google_ready {
+                    this.home.read(cx).composer.clone().update(cx,|c,cx|{c.start_with_gemini(cx);});
+                    if needs_login {
+                        this.toast(Toast::info("Gemini を使用できます。Codex への送信にはサインインが必要です"),cx);
+                    }
+                }else if prefer_google{
+                    this.toast(Toast::danger("Gemini を取得できません。agy login と入力欄の送信先を確認してください"),cx);
+                }
                 this.config = config.config;
                 this.permission_profiles = profiles;
                 this.sync_new_chat_permission(cx);
@@ -1625,7 +1646,7 @@ impl Root {
                 this.models = models;
                 this.refresh_automation_editor_options(None, cx);
                 this.ready = this.login.is_none();
-                if this.ready && !failed && !bridge.is_acp() {
+                if this.ready && !failed && !bridge.is_acp() && !needs_login {
                     this.refresh_home_banner(cx);
                     this.load_task_suggestions(cx);
                     this.load_dots_capability(cx);
@@ -5761,6 +5782,7 @@ impl Root {
                     .find_map(artifact_sessions::Artifact::from_item)
             })
             .flatten();
+        let gemini = bridge::gemini::belongs(&thread.id);
         let running = thread
             .turns
             .iter()
@@ -5791,6 +5813,7 @@ impl Root {
                 match chatgpt {
                     Some(false) => "Ask ChatGPT",
                     Some(true) => "Work with ChatGPT",
+                    None if gemini || self.bridge.is_acp() => "メッセージを入力",
                     None => "Work with Codex",
                 },
                 cx,
@@ -5805,11 +5828,15 @@ impl Root {
             self.swap_draft(&thread.id, cx);
             self.thread_composer
                 .update(cx, |c, cx| c.set_hooks_to_review(0, cx));
-            self.refresh_hook_review(thread.cwd.clone(), self.thread_composer.clone(), cx);
+            if !gemini && !self.bridge.is_acp(){self.refresh_hook_review(thread.cwd.clone(), self.thread_composer.clone(), cx);}
             let daybreak = thread.daybreak_enabled.unwrap_or(false);
             self.thread_composer
                 .update(cx, |c, cx| c.set_daybreak(daybreak, cx));
-            if let Some(state) = self.thread_run_settings.get(&thread.id) {
+            if gemini && let Some(model)=thread.model.as_deref() {
+                self.thread_composer.update(cx,|c,cx|{
+                    c.set_model_and_effort(model,thread.reasoning_effort.as_deref().unwrap_or("medium"),cx);
+                });
+            } else if let Some(state) = self.thread_run_settings.get(&thread.id) {
                 self.thread_composer.update(cx, |c, cx| {
                     c.restore_run_settings(&state.collaboration_mode, state.permission.clone(), cx)
                 });
@@ -6025,7 +6052,7 @@ impl Root {
         }
         self.thread_composer
             .update(cx, |composer, cx| composer.set_goal(None, cx));
-        if !self.bridge.is_acp() {
+        if !gemini && !self.bridge.is_acp() {
             self.goal_command(&ui::composer::SlashCommand::RefreshGoal, window, cx);
         }
     }
@@ -6052,8 +6079,32 @@ impl Root {
         {
             return self.chatgpt_turn(id, s, cx);
         }
+        let target_gemini=bridge::gemini::belongs(&s.model);
+        if let Some((view,composer))=self.conversation(side) {
+            let view=view.read(cx);
+            let id=view.id().to_owned();
+            let source_gemini=bridge::gemini::belongs(&id);
+            if target_gemini || source_gemini {
+                let crossing=!self.bridge.is_acp() && source_gemini!=target_gemini;
+                let reason=if !handoff::text_only(&s) {
+                    Some("Gemini とのやり取りはテキストのみ対応しています。添付を外してください")
+                }else if view.turns().iter().any(|t|t.status==TurnStatus::InProgress){
+                    Some("応答が終了してから送信してください")
+                }else if crossing && side.is_some(){
+                    Some("メインの会話でモデルを切り替えてください")
+                }else{None};
+                if let Some(reason)=reason{
+                    cx.defer(move |cx| composer.update(cx, |c, cx| c.restore_submission(&s.text, cx)));
+                    self.toast(Toast::danger(reason),cx);
+                    return;
+                }
+                if crossing {
+                    return self.handoff(id,view.cwd().to_owned(),s,window,cx);
+                }
+            }
+        }
         // `hooks/list` before `turn/start`, as the original's composer does.
-        if let Some(cwd) = self
+        if !target_gemini && !self.bridge.is_acp() && let Some(cwd) = self
             .conversation(side)
             .map(|(view, _)| view.read(cx).cwd().to_owned())
             .or_else(|| self.state.project_root.clone())
@@ -6221,7 +6272,7 @@ impl Root {
     /// The barrier is closed on all exits so immediate Send can share this work.
     #[cfg(windows)]
     fn warm_draft(&mut self, id: &str, window: &Window, cx: &mut Context<Self>) {
-        if id.is_empty() || id.starts_with("chatgpt:") || self.shortcut_state.ephemeral.contains(id)
+        if id.is_empty() || bridge::gemini::belongs(id) || id.starts_with("chatgpt:") || self.shortcut_state.ephemeral.contains(id)
             || self.host_id != "local" || self.bridge.is_acp()
             || !self.ready || self.crashed || self.automation_threads.contains(id)
             || !matches!(&self.state.route, Route::Thread(current) if current == id)
@@ -6310,7 +6361,7 @@ impl Root {
     /// chat's when no queue action runs.
     fn list_queue(&mut self, id: String, cx: &mut Context<Self>) {
         self.refresh_failed_queued(&id, cx);
-        if self.bridge.is_acp() {
+        if bridge::gemini::belongs(&id) || self.bridge.is_acp() {
             return;
         }
         if let Some(Some(key)) = self.owner(&id, cx)
@@ -7928,6 +7979,7 @@ impl Root {
     /// A model choice: `config/batchWrite` of `model` and `model_reasoning_effort`
     /// (the original's `writeModel`); `None` (`Reset to default`) removes both.
     fn write_model(&mut self, pick: Option<(&str, &str)>, cx: &mut Context<Self>) {
+        if self.bridge.is_acp() || pick.is_some_and(|(m,_)|bridge::gemini::belongs(m)) {return;}
         let (model, effort) =
             pick.map_or((Value::Null, Value::Null), |(m, e)| (m.into(), e.into()));
         let params = json!({
@@ -7950,6 +8002,7 @@ impl Root {
                     composers.push(this.home.read(cx).composer.clone());
                     for composer in composers {
                         composer.update(cx, |composer, cx| {
+                            if composer.gemini_selected() || bridge::gemini::belongs(composer.thread_id()) {return;}
                             match (model.as_str(), effort.as_str()) {
                                 (Some(model), Some(effort)) => {
                                     composer.set_model_and_effort(model, effort, cx)
@@ -9390,7 +9443,7 @@ async fn resume_if(
     id: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    if !resume {
+    if !resume || bridge::gemini::belongs(id) || bridge.is_acp() {
         return Ok(());
     }
     #[cfg(windows)]

@@ -15,6 +15,19 @@ fn main() {
         // SAFETY: first operation in main, before GPUI or any worker starts.
         unsafe { std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1") };
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--gemini")) {
+        // Explicit launch mode. Never fall through to Codex if agy is missing.
+        let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+        let exe = PathBuf::from(base).join("agy/bin/agy.exe");
+        if !exe.is_absolute() {return;}
+        let args = serde_json::to_string(&(exe,"acp")).expect("Antigravity path");
+        // SAFETY: still single-threaded, before GPUI, workers or the panic hook.
+        unsafe {
+            std::env::set_var("CODEX_GPUI_ACP",args);
+            std::env::set_var("CODEX_LITE_AGENT","antigravity");
+        }
+    }
     std::panic::set_hook(Box::new(|info| {
         app::crash::save(&app::crash::report(info));
         eprintln!("{info}");
@@ -35,6 +48,9 @@ fn main() {
     }
     let launch_path = std::env::args().nth(1);
     let mut state = State::load();
+    if matches!(&state.route,app::Route::Thread(id) if bridge::gemini::belongs(id)) {
+        state.route=app::Route::Home;
+    }
     #[cfg(windows)]
     if std::env::var_os("CODEX_GPUI_ACP").is_some() {
         // Sessions belong to the running stdio child. Never restore a stale

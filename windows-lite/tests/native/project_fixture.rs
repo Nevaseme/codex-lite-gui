@@ -11,7 +11,7 @@ fn main() {
         let result = match request["method"].as_str().unwrap_or("") {
             "initialize" => json!({"userAgent":"layout-fixture/1","platformOs":"windows",
                 "codexHome":std::env::var("CODEX_HOME").unwrap()}),
-            "account/read" => json!({"account": null,"requiresOpenaiAuth":false}),
+            "account/read" => json!({"account":null,"requiresOpenaiAuth":std::env::var_os("LITE_LOGIN_REQUIRED").is_some()}),
             "getAuthStatus" => json!({"requiresOpenaiAuth":false}),
             "account/rateLimits/read" => json!({"rateLimits":{
                 "primary":{"windowDurationMins":300,"usedPercent":27},
@@ -53,6 +53,43 @@ fn main() {
                 json!({"status":"ok"})
             }
             "plugin/installed" => json!({"marketplaces":[]}),
+            "thread/start" | "turn/start" | "thread/read"
+                if std::env::var_os("LITE_MODELS").is_some() =>
+            {
+                let p = &request["params"];
+                let marker = std::path::PathBuf::from(std::env::var_os("LITE_MODELS").unwrap());
+                let mut thread = json!({"id":"qa-return","model":"qa","modelProvider":"qa","cwd":std::env::current_dir().unwrap(),
+                    "status":{"type":"idle"},"createdAt":1,"updatedAt":1,"preview":"BACK_TO_CODEX","turns":[]});
+                match request["method"].as_str().unwrap() {
+                    "thread/start" => {
+                        assert_eq!(p["model"], "qa");
+                        thread["cwd"] = p["cwd"].clone();
+                        json!({"thread":thread,"model":"qa","cwd":p["cwd"]})
+                    }
+                    "turn/start" => {
+                        let body = p["input"][0]["text"].as_str().unwrap();
+                        assert_eq!(p["threadId"], "qa-return");
+                        assert_eq!(p["model"], "qa");
+                        if body.ends_with("NEW_ONLY") {
+                            assert_eq!(body, "NEW_ONLY");
+                            std::fs::write(marker, "draft-only").unwrap();
+                        } else {
+                            assert!(body.contains("LITE_ACP_OK") && body.ends_with("BACK_TO_CODEX"));
+                            std::fs::write(marker, "gemini-to-codex").unwrap();
+                        }
+                        json!({"turn":{"id":"qa-turn","items":[],"status":"completed"}})
+                    }
+                    _ => {
+                        assert_eq!(p["threadId"], "qa-return");
+                        thread["turns"] = json!([{"id":"qa-turn","status":"completed","items":[
+                            {"type":"userMessage","id":"a","content":[{"type":"text","text":"LITE_ACP_OK"},{"type":"image","url":"HIDDEN_MARKER"}]},
+                            {"type":"agentMessage","id":"b","text":"CODEX_ANSWER"},
+                            {"type":"agentMessage","id":"c","text":"HIDDEN_MARKER","phase":"commentary"}
+                        ]}]);
+                        json!({"thread":thread})
+                    }
+                }
+            }
             "thread/start" | "turn/start"
                 if std::env::var_os("LITE_PERMISSION_PROBE").is_some() =>
             {

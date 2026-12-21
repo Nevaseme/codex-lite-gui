@@ -440,7 +440,9 @@ impl Composer {
                 .child(loading_model(t.text_tertiary))
                 .child(label(value, t.text_tertiary.opacity(0.4)).w(width))
         } else {
-            pill("model-picker", t).px(px(8.)).gap(px(4.)).child(labels)
+            pill("model-picker", t).role(gpui::Role::Button)
+                .aria_label(format!("モデル：{}",model.map_or("",|m|m.label.as_ref())))
+                .px(px(8.)).gap(px(4.)).child(labels)
         };
         let model_button = div()
             .id("model-picker-slot")
@@ -552,7 +554,7 @@ impl Composer {
                 // The 1 px trigger border leaves a 4 px visible gap with this content-edge offset.
                 .side_offset(px(5.)),
             )
-            .when(!self.chat && !self.bridge.as_ref().is_some_and(|b| b.is_acp()), |d| {
+            .when(!self.chat && !self.gemini_selected() && !self.bridge.as_ref().is_some_and(|b| b.is_acp()), |d| {
                 d.child(
                     div()
                         .id("permissions-slot")

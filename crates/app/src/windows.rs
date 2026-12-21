@@ -581,11 +581,20 @@ pub(crate) fn primary_or_open(cx: &mut App) -> Result<WindowHandle<Root>> {
 pub(crate) fn connect(cwd: &Path) -> Result<(Bridge, Receiver<Event>)> {
     if let Some(mut command) = bridge::try_acp_command()? {
         command.current_dir(cwd);
-        Bridge::spawn_acp(command)
+        let exe = std::path::PathBuf::from(command.get_program());
+        let (mut bridge,events)=Bridge::spawn_acp(command)?;
+        if std::env::var("CODEX_LITE_AGENT").as_deref()==Ok("antigravity") {
+            bridge.enable_gemini(exe);
+        }
+        Ok((bridge,events))
     } else {
         #[cfg(windows)]
         if !qa::ENABLED {
-            return crate::windows_lite::connect(cwd);
+            let (mut bridge,events)=crate::windows_lite::connect(cwd)?;
+            if let Some(base)=std::env::var_os("LOCALAPPDATA") {
+                bridge.enable_gemini(std::path::PathBuf::from(base).join("agy/bin/agy.exe"));
+            }
+            return Ok((bridge,events));
         }
         let mut command = crate::host::app_server_command();
         qa::configure_command(&mut command)?;

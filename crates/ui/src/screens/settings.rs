@@ -1153,7 +1153,9 @@ impl Render for SettingsNav {
         let agreements_visible = section == "Agreements"
             || matches!(&cx.try_global::<account::State>().map(|s| &s.profile),
                 Some(computer_use::Load::Ready(p)) if p.agreements());
+        let agent_only = cfg!(windows) && std::env::var_os("CODEX_GPUI_ACP").is_some();
         let visible = |label: &str| match label {
+            _ if agent_only => matches!(label, "General" | "Appearance" | "Keyboard shortcuts" | "Keybindings" | "Language"),
             "Computer history" if cfg!(windows) => false,
             "Import" => import_visible,
             "Cloud computer" => false,
@@ -1494,27 +1496,6 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Do not accept writes for features which have no Windows renderer.
-        if cfg!(windows)
-            && matches!(
-                key,
-                "session.messagePredictions"
-                    | "desktop.composerPlainTextMode"
-                    | "desktop.pagesSmartPunctuationEnabled"
-                    | "desktop.pagesFullWidth"
-                    | "host.toys-confetti-enabled"
-                    | "host.toys-audio-visualizer-enabled"
-            )
-        {
-            return text(
-                crate::ja::tr("Unavailable in Lite on Windows"),
-                12.,
-                18.,
-                430.,
-                t.text_tertiary,
-            )
-            .into_any_element();
-        }
         // A string setting shown as a switch: its (on, off) values.
         let strings = match key {
             "host.git-review-mode" => Some(("last-turn-only", "full")),
@@ -1811,7 +1792,18 @@ impl SettingsPane {
             .into_any_element();
         let notifications = self.notifications(t, window, cx);
         let row = |title, description, control| settings_row(title, description, control, t);
-        vec![
+        #[cfg(windows)]
+        if std::env::var_os("CODEX_GPUI_ACP").is_some() {
+            // ACP does not implement config/read or config/batchWrite. Offer only
+            // settings handled by the native host in the standalone agent window.
+            return vec![("General",vec![
+                row("Default file open destination",Some("Choose where to open local files. Folders open in File Explorer."),
+                    self.preference("host.open-in-target-preferences","Default file open destination",target,targets,cx)),
+                row("Confirm before closing a window",Some("Warn when a tab-close shortcut would close the window"),
+                    self.select_menu("host.confirm-before-close",CLOSE_OPTIONS,None,|select|select,cx)),
+            ])];
+        }
+        let mut groups=vec![
             (
                 "Permissions",
                 vec![
@@ -2021,11 +2013,13 @@ impl SettingsPane {
             (
                 "Composer",
                 vec![
+                    #[cfg(not(windows))]
                     row(
                         "Show predictions",
                         Some("Predict your next message based on the conversation"),
                         self.toggle("session.messagePredictions", true, t, window, cx),
                     ),
+                    #[cfg(not(windows))]
                     row(
                         "Plain text composer",
                         Some(
@@ -2093,6 +2087,7 @@ impl SettingsPane {
                     ),
                 ],
             ),
+            #[cfg(not(windows))]
             (
                 "Pages",
                 vec![
@@ -2111,13 +2106,12 @@ impl SettingsPane {
                     row(
                         "Content font size",
                         Some("Adjust the base size used for pages"),
-                        if cfg!(windows) {
-                            text(crate::ja::tr("Unavailable in Lite on Windows"), 12., 18., 430., t.text_tertiary).into_any_element()
-                        } else { self.size_field(appearance_settings::PAGES_SIZE, window, cx) },
+                        self.size_field(appearance_settings::PAGES_SIZE, window, cx),
                     ),
                 ],
             ),
             ("Notifications", notifications),
+            #[cfg(not(windows))]
             (
                 "Toys",
                 vec![
@@ -2135,7 +2129,14 @@ impl SettingsPane {
                     ),
                 ],
             ),
-        ]
+        ];
+        #[cfg(windows)]
+        if std::env::var_os("LOCALAPPDATA").is_some_and(|dir|std::path::PathBuf::from(dir).join("agy/bin/agy.exe").is_file()){
+            groups.insert(0,("モデル",vec![row("起動時のサービス",
+                Some("次の起動から新しい会話に適用します。開いている会話の送信先は変わりません。"),
+                self.segmented("host.lite-start-provider","codex",&[("codex","Codex"),("gemini","Gemini")],t,window,cx))]));
+        }
+        groups
     }
 }
 

@@ -671,17 +671,24 @@ impl Root {
             .as_ref()
             .unwrap_or(&self.cwd)
             .clone();
-        let section = self.new_chat_section.clone();
+        let gemini=bridge::gemini::belongs(&s.model);
+        if gemini && (!crate::handoff::text_only(&s) || self.shortcut_state.new_chat_mode==NewChatMode::Temporary) {
+            let composer=self.home.read(cx).composer.clone();
+            cx.defer(move |cx| composer.update(cx, |c, cx| c.restore_submission(&s.text, cx)));
+            self.toast(Toast::danger("Gemini は通常の会話で、添付なしのテキストを送信してください"),cx);
+            return;
+        }
+        let section = if gemini {None} else {self.new_chat_section.clone()};
         let computer_use = computer_use_overrides(&self.config);
         let mode = self.shortcut_state.new_chat_mode;
         #[cfg(windows)]
-        let plugins = if self.host_id == "local" && !bridge.is_acp() && !s.shell_command {
+        let plugins = if self.host_id == "local" && !gemini && !bridge.is_acp() && !s.shell_command {
             crate::windows_lite::requested_plugins(&s.text, cx)
         } else {
             Vec::new()
         };
         let host = self.host.clone();
-        let hotkey_options = hotkey::start_options(self, cx);
+        let hotkey_options = if gemini {None}else{hotkey::start_options(self, cx)};
         // No environment chosen: upload a local worktree snapshot instead.
         if let Some(options) = hotkey_options.as_ref().filter(|options| {
             options.mode == ui::screens::hotkey::Mode::Cloud && options.environment.is_none()
@@ -739,6 +746,7 @@ impl Root {
                 } else { None }
             } else { None };
             let mut params = json!({ "cwd": workspace.as_ref().map(|workspace| workspace.cwd.as_str()).unwrap_or(&cwd), "model": model(&s) });
+            if gemini {params["effort"]=json!(s.effort);}
             if let Some(workspace) = &workspace {
                 params["developerInstructions"] = json!(workspace.instructions());
             }
@@ -860,6 +868,9 @@ impl Root {
                         this.toast(Toast::danger("Checkout created; setup failed"), cx);
                     }
                 })?;
+            }
+            if gemini && let Err(err)=&result{
+                this.update(cx,|this,cx|this.toast(Toast::danger(format!("Gemini に送信できませんでした。{err}")),cx))?;
             }
             result
         });

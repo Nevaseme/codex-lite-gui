@@ -12,6 +12,17 @@ fn main() {
         writeln!(log, "help").unwrap();
         return;
     }
+    if args == ["models"] {
+        println!(
+            "gemini-helium-low\tGemini Helium (Low)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)\ngemini-4-hydrogen-medium\tGemini Hydrogen (Medium)"
+        );
+        writeln!(log, "catalog").unwrap();
+        return;
+    }
+    let mut model = String::new();
+    let mut level = String::from("high");
+    let mut session = String::from("fixture");
+    let mut turns = 0;
     assert_eq!(args, ["acp"]);
     assert!(std::env::var_os("CODEX_GPUI_ACP").is_none());
     for line in io::stdin().lock().lines().map_while(Result::ok) {
@@ -29,19 +40,36 @@ fn main() {
                     std::env::current_dir().unwrap().canonicalize().unwrap()
                 );
                 writeln!(log, "workspace").unwrap();
-                json!({"sessionId":"fixture"})
+                turns += 1;
+                session = format!("fixture-{turns}");
+                json!({"sessionId":session})
+            }
+            "session/set_config_option" => {
+                let p = &r["params"];
+                assert_eq!(p["sessionId"], session);
+                match p["configId"].as_str().unwrap() {
+                    "model" => model = p["value"].as_str().unwrap().to_owned(),
+                    "thought_level" => level = p["value"].as_str().unwrap().to_owned(),
+                    _ => panic!("unexpected config"),
+                }
+                writeln!(log, "config {model} {level}").unwrap();
+                json!({"configOptions":[{"id":"model","currentValue":model},{"id":"thought_level","currentValue":level}]})
             }
             "session/prompt" => {
-                assert_eq!(r["params"]["sessionId"], "fixture");
-                assert_eq!(
-                    r["params"]["prompt"][0]["text"],
-                    "Reply with LITE_ACP_OK only. No tools."
-                );
+                assert_eq!(r["params"]["sessionId"], session);
+                let body = r["params"]["prompt"][0]["text"].as_str().unwrap();
+                if body.ends_with("ROUNDTRIP") {
+                    assert!(body.contains("CODEX_ANSWER") && body.contains("LITE_ACP_OK"));
+                    assert!(!body.contains("HIDDEN_MARKER"));
+                    writeln!(log, "codex-to-gemini").unwrap();
+                } else {
+                    assert_eq!(body, "Reply with LITE_ACP_OK only. No tools.");
+                }
                 for text in ["LITE_", "ACP_OK"] {
                     println!(
                         "{}",
                         json!({"jsonrpc":"2.0","method":"session/update","params":{
-                        "sessionId":"fixture","update":{"sessionUpdate":"agent_message_chunk",
+                        "sessionId":session,"update":{"sessionUpdate":"agent_message_chunk",
                         "content":{"type":"text","text":text}}}})
                     );
                 }

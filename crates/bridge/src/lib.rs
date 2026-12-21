@@ -21,6 +21,7 @@ pub use api::{
     ThreadStatusChanged, TurnStart,
 };
 mod acp;
+pub mod gemini;
 mod automation;
 pub use automation::AutomationTurn;
 mod cloud;
@@ -271,6 +272,7 @@ impl Sink {
 }
 
 pub struct Bridge {
+    gemini: Option<Box<gemini::Gemini>>,
     backend: Mutex<Box<dyn Backend>>,
     pending: Pending,
     next_id: AtomicI64,
@@ -443,6 +445,7 @@ impl Bridge {
 
     fn new(backend: Box<dyn Backend>, sink: Sink, child: Option<Child>, acp: bool) -> Self {
         Bridge {
+            gemini: None,
             backend: Mutex::new(backend),
             pending: sink.pending,
             event_subscribers: sink.events,
@@ -504,6 +507,12 @@ impl Bridge {
         params: P,
     ) -> Result<R> {
         let msg = message(method, params)?;
+        if msg["params"]["threadId"].as_str().is_some_and(gemini::belongs)
+            || msg["params"]["model"].as_str().is_some_and(gemini::belongs)
+        {
+            let result = Box::pin(self.gemini_request(method,msg)).await?;
+            return Ok(serde_json::from_value(result)?)
+        }
         self.observe_automation_request(method, &msg["params"])
             .await?;
         self.request_message(method, msg).await
@@ -570,7 +579,13 @@ impl Bridge {
         self.write(json!({ "id": id, "error": { "code": code, "message": message } }))
     }
 
-    fn write(&self, msg: Value) -> Result<()> {
+    fn write(&self, mut msg: Value) -> Result<()> {
+        if msg.get("method").is_none()
+            && let Some(raw)=msg["id"].as_str().and_then(|s|s.strip_prefix("agy:"))
+        {
+            msg["id"]=serde_json::from_str(raw)?;
+            return self.gemini_child().context("Antigravity disconnected")?.write(msg);
+        }
         self.backend.lock().send(msg)
     }
 
@@ -608,7 +623,18 @@ impl Bridge {
     }
 
     pub async fn thread_list(&self) -> Result<ThreadListResponse> {
-        self.request("thread/list", json!({})).await
+        let mut list:ThreadListResponse=self.request("thread/list", json!({})).await?;
+        if let Some(child)=self.gemini_child()
+            && let Ok(mut other)=child.request_inner::<_,ThreadListResponse>("thread/list",json!({})).await
+        {
+            for thread in &mut other.data {
+                thread.id.insert_str(0,"agy:");
+                if let Some(m)=thread.model.as_mut(){m.insert_str(0,"agy:");}
+            }
+            list.data.extend(other.data);
+            list.data.sort_by_key(|t|std::cmp::Reverse(t.updated_at));
+        }
+        Ok(list)
     }
 
     pub async fn thread_read(

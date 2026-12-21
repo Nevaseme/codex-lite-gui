@@ -1264,6 +1264,8 @@ pub struct Composer {
     /// The drag over the drop target is a sidebar chat (`Drop to reference chat`).
     drag_chat: bool,
     models: Vec<ModelOption>,
+    discovering_gemini: bool,
+    gemini_unavailable: bool,
     model: usize,
     effort: Option<String>,
     default_selection: (usize, Option<String>),
@@ -1432,6 +1434,8 @@ impl Composer {
             drag_active: false,
             drag_chat: false,
             models: Vec::new(),
+            discovering_gemini: false,
+            gemini_unavailable: false,
             model: 0,
             effort: Some("medium".into()),
             default_selection: (0, Some("medium".into())),
@@ -1802,6 +1806,7 @@ impl Composer {
             .filter(|m| !m.hidden)
             .map(|m| ModelOption::new(m, enabled))
             .collect();
+        self.sync_gemini();
         let recommended = models
             .iter()
             .filter(|m| !m.hidden)
@@ -1851,6 +1856,11 @@ impl Composer {
     }
 
     pub fn set_model_and_effort(&mut self, model: &str, effort: &str, cx: &mut Context<Self>) {
+        let prefixed;
+        let model=if self.bridge.as_ref().is_some_and(|b|b.is_acp()) && model.starts_with("gemini-"){
+            prefixed=format!("agy:{model}");
+            &prefixed
+        }else{model};
         if let Some(index) = self.models.iter().position(|option| option.id == model) {
             self.model = index;
             self.effort = Some(effort.into());
@@ -1919,7 +1929,53 @@ impl Composer {
         &self.thread_id
     }
 
+    pub fn start_with_gemini(&mut self, cx: &mut Context<Self>) -> bool {
+        self.sync_gemini();
+        let Some(index)=self.models.iter().position(|m|bridge::gemini::belongs(&m.id)) else{return false};
+        self.effort=Some("medium".into());
+        self.select_model(index);
+        cx.notify();
+        true
+    }
+
+    pub fn gemini_selected(&self)->bool {
+        self.current_model().is_some_and(|m|bridge::gemini::belongs(&m.id))
+    }
+
+    fn sync_gemini(&mut self){
+        if let Some(rows)=self.bridge.as_ref().and_then(|b|b.gemini_models()){
+            for row in rows {
+                if !self.models.iter().any(|m|m.id==row.id){
+                    self.models.push(ModelOption{id:row.id,label:row.label.into(),efforts:row.efforts,images:false});
+                }
+            }
+        }
+    }
+
+    fn discover_gemini(&mut self,cx:&mut Context<Self>){
+        if self.discovering_gemini || self.chat {return;}
+        let Some(bridge)=self.bridge.clone() else{return};
+        let Some(rows)=bridge.gemini_models() else{return};
+        if !rows.is_empty(){self.sync_gemini();return}
+        self.discovering_gemini=true;
+        self.gemini_unavailable=false;
+        cx.spawn(async move |this,cx|{
+            let found=cx.background_executor().spawn(async move{!bridge.discover_gemini().is_empty()}).await;
+            this.update(cx,|this,cx|{
+                this.discovering_gemini=false;
+                this.gemini_unavailable=!found;
+                this.sync_gemini();
+                if this.menu==Some(Menu::Models){this.menu_focus.prepare(this.models.len()+1,cx);}
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
     pub fn bind_thread(&mut self, id: &str) {
+        self.sync_gemini();
+        if self.thread_id!=id && self.gemini_selected() && !bridge::gemini::belongs(id) {
+            (self.model,self.effort)=self.default_selection.clone();
+        }
         if self.thread_id != id {
             self.thread_id = id.to_owned();
             self.reset_apps();
@@ -1972,6 +2028,7 @@ impl Composer {
     }
 
     fn settings_picked(&self, cx: &mut App) {
+        if self.gemini_selected() || bridge::gemini::belongs(&self.thread_id) || self.bridge.as_ref().is_some_and(|b|b.is_acp()){return;}
         if let Some(handler) = &self.on_live_settings {
             handler(
                 &self.thread_id,
@@ -2615,7 +2672,7 @@ impl Composer {
         let efforts = &self.models[index].efforts;
         let effort = self.effort.get_or_insert_with(|| "medium".into());
         if !efforts.contains(effort)
-            && let Some(first) = efforts.first()
+            && let Some(first) = efforts.iter().find(|e|*e=="medium").or_else(||efforts.first())
         {
             *effort = first.clone();
         }
@@ -2623,6 +2680,7 @@ impl Composer {
 
     /// Reports the picked model and effort to [`Self::on_model`].
     fn picked(&self, cx: &mut App) {
+        if self.gemini_selected() || bridge::gemini::belongs(&self.thread_id) || self.bridge.as_ref().is_some_and(|b|b.is_acp()){return;}
         if let (Some(f), Some(model)) = (self.on_model.clone(), self.current_model()) {
             f(Some((&model.id, self.displayed_effort())), cx);
         }
@@ -2916,9 +2974,14 @@ impl Composer {
         self.end_search(cx);
         if self.menu == Some(menu) {
             self.menu = None;
-            self.menu_focus.restore(window, cx);
+            if matches!(menu,Menu::Effort | Menu::Models) {
+                self.focus_handle.focus(window,cx);
+            }else{
+                self.menu_focus.restore(window, cx);
+            }
             cx.notify();
         } else {
+            if matches!(menu,Menu::Effort|Menu::Models){ self.discover_gemini(cx); }
             self.menu = Some(menu);
             let count = match menu {
                 Menu::Permissions => permission_menu_rows(&self.permission_rows, cx).len(),
@@ -3085,6 +3148,7 @@ impl Composer {
 
     /// Opens the `Speed` submenu with its first item focused (keyboard).
     fn open_speed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gemini_selected() || self.bridge.as_ref().is_some_and(|b|b.is_acp()){return}
         self.speed_timer = None;
         self.speed_open = true;
         self.speed_focus.prepare(SPEEDS.len(), cx);
@@ -3186,7 +3250,7 @@ impl Composer {
             Some(Menu::Models) => {
                 if index == 0 {
                     (self.model, self.effort) = self.default_selection.clone();
-                    if let Some(f) = self.on_model.clone() {
+                    if !bridge::gemini::belongs(&self.thread_id) && !self.bridge.as_ref().is_some_and(|b|b.is_acp()) && let Some(f) = self.on_model.clone() {
                         f(None, cx);
                     }
                 } else {
@@ -3220,7 +3284,7 @@ impl Composer {
                 SPEED_ITEM => self.open_speed(window, cx),
                 2 => {
                     (self.model, self.effort) = self.default_selection.clone();
-                    if let Some(f) = self.on_model.clone() {
+                    if !bridge::gemini::belongs(&self.thread_id) && !self.bridge.as_ref().is_some_and(|b|b.is_acp()) && let Some(f) = self.on_model.clone() {
                         f(None, cx);
                     }
                 }
@@ -3398,6 +3462,7 @@ impl Composer {
             .current_model()
             .map(|m| m.id.clone())
             .unwrap_or_default();
+        if self.gemini_selected() || bridge::gemini::belongs(&self.thread_id) {return (picked,self.effort.clone());}
         let effort = preset
             .and_then(|mode| mode["reasoning_effort"].as_str())
             .filter(|_| model.is_some())

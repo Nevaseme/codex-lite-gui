@@ -240,7 +240,7 @@ impl Composer {
             )
         });
         let list = shown(f.views[2], advanced)
-            .then(|| track(view(f.views[2], 10., self.models_view(t, advanced, cx))));
+            .then(|| track(view(f.views[2], 10., div().flex().flex_col().min_h_0().child(div().id("models-scroll").overflow_y_scroll().min_h_0().child(self.models_view(t,advanced,cx))))));
         let list_height = 8.
             + 26.5714
             + MODEL_DEFAULT_ROW
@@ -250,6 +250,7 @@ impl Composer {
                 (true, false) => DAYBREAK_ROW,
                 (true, true) => DAYBREAK_ROW + DAYBREAK_NOTICE,
             };
+        let list_height=list_height.min((f32::from(window.viewport_size().height)-120.).clamp(180.,408.));
         let height = SIMPLE_VIEW_HEIGHT + (list_height - SIMPLE_VIEW_HEIGHT) * f.height;
         popover(t, 254., |d| {
             d.p(px(0.)).child(
@@ -321,6 +322,7 @@ impl Composer {
             .justify_center()
             .child(
                 corner("fast-mode", speed_icon(self.speed), bolt)
+                    .when(self.gemini_selected() || self.bridge.as_ref().is_some_and(|b|b.is_acp()), |d|d.invisible())
                     .left_0()
                     .when(interactive, |d| {
                         d.track_focus(&self.menu_focus.items[SPEED_ITEM])
@@ -354,6 +356,7 @@ impl Composer {
             .child(
                 div()
                     .id("select-model")
+                    .role(gpui::Role::Button).aria_label("モデルを選択")
                     .p(px(4.))
                     .rounded(px(8.))
                     .child(
@@ -669,7 +672,7 @@ impl Composer {
             .flex()
             .flex_col()
             .child(div().px(px(8.)).py(px(4.)).child(text(
-                crate::ja::tr("Select model"),
+                if self.discovering_gemini {"Gemini を確認中…"} else if self.gemini_unavailable {"Gemini を取得できません（agy login）"} else {crate::ja::tr("Select model")},
                 13.,
                 18.5714,
                 430.,
@@ -711,6 +714,7 @@ impl Composer {
             .children(self.models.iter().enumerate().map(|(i, m)| {
                 div()
                     .id(("model", i))
+                    .role(gpui::Role::Button).aria_label(m.label.clone())
                     .px(px(8.))
                     .py(px(5.))
                     .flex()

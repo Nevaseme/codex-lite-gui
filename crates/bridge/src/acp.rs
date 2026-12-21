@@ -36,6 +36,7 @@ struct State {
 enum Call {
     /// The app's `initialize` request id.
     Initialize(i64),
+    Config(i64, usize),
     /// The app's `thread/start` request id and the session's working directory.
     NewSession(i64, String),
     /// The session whose turn the prompt is.
@@ -136,6 +137,11 @@ impl State {
                 let params = json!({ "cwd": cwd, "mcpServers": [] });
                 return self.call(Call::NewSession(id, cwd), "session/new", params);
             }
+            "lite/config" => match self.index(params["sessionId"].as_str()) {
+                Some(i) if self.sessions[i].started.is_none() =>
+                    return self.call(Call::Config(id,i),"session/set_config_option",params.clone()),
+                _ => Err(error("Gemini の応答完了後にもう一度お試しください")),
+            },
             "thread/list" => {
                 let data: Vec<&Value> = self.sessions.iter().rev().map(|s| &s.thread).collect();
                 Ok(json!({ "data": data, "nextCursor": null }))
@@ -305,6 +311,19 @@ impl State {
                 });
                 self.sink.reply(id, reply);
             }
+            Call::Config(id, i) => {
+                if let Ok(r)=&result {
+                    for opt in r["configOptions"].as_array().into_iter().flatten() {
+                        let key=match opt["id"].as_str() {
+                            Some("model")=>"model",
+                            Some("thought_level")=>"reasoningEffort",
+                            _=>continue,
+                        };
+                        self.sessions[i].thread[key]=opt["currentValue"].clone();
+                    }
+                }
+                self.sink.reply(id,result);
+            }
             Call::NewSession(id, cwd) => {
                 let reply = result.and_then(|r| {
                     let sid = r["sessionId"]
@@ -457,7 +476,6 @@ impl State {
 
     /// The agent exited: requests fail and running turns end `failed`.
     fn closed(&mut self) {
-        self.sink.close();
         self.permissions.clear();
         let running: Vec<String> = self
             .sessions
@@ -468,6 +486,7 @@ impl State {
         for sid in running {
             self.end_turn(&sid, "failed", Some("The ACP agent exited".into()));
         }
+        self.sink.close();
     }
 }
 

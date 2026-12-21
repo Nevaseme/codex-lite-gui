@@ -17,10 +17,10 @@ $env:CARGO_BUILD_JOBS=$Jobs.ToString()
 $env:CARGO_INCREMENTAL='0'
 $env:CARGO_PROFILE_DEV_DEBUG='0'
 $env:CARGO_PROFILE_TEST_DEBUG='0'
-$release=Join-Path $root 'target\windows-lite'
+$release=Join-Path $root 'target\Lite\build\default'
 if($WindowsBackground){
     $engine=(Get-Item -LiteralPath $WindowsBackground).FullName
-    $release=Join-Path $root 'target\windows-lite-background'
+    $release=Join-Path $root 'target\Lite\build\background'
 }
 Push-Location $root
 try{
@@ -54,5 +54,14 @@ try{
     Copy-Item -LiteralPath "$root\vendor\gpui_windows\LICENSE-APACHE" -Destination $release
     if($KiroAot){Copy-Item -LiteralPath $runtime -Destination "$release/kiro-mcp-server-0.1.1-aot.exe"}
     Copy-Item -LiteralPath "$PSScriptRoot/src/kiro/LICENSE" -Destination "$release/LICENSE-kiro-mcp-server"
+    $allowed=@('codex-lite-gui.exe','codex-session.exe','windows-background-lite.exe','kiro-mcp-server-0.1.1-aot.exe','LICENSE','LICENSE-APACHE','LICENSE-kiro-mcp-server','LICENSE-Bun.md','Mobile.ps1','Agent.ps1','Measure.ps1','README.md')
+    $files=Get-ChildItem -LiteralPath $release -Force |Where-Object Name -ne 'SHA256SUMS'|Sort-Object Name
+    $manifest=foreach($file in $files){
+        if($file.Name -notin $allowed -or $file.LinkType -or $file.PSIsContainer){throw "Unmanaged build output: $($file.Name)"}
+        $digest=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$digest  $($file.Name)"
+    }
+    Set-Content -LiteralPath "$release/SHA256SUMS" -Value $manifest -Encoding ascii
     Write-Host "Ready: $release\codex-lite-gui.exe"
+    Write-Host "To update the local copy after verification use ./windows-lite/Publish.ps1 -Package '$release'"
 }finally{Pop-Location}

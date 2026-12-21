@@ -1100,7 +1100,11 @@ pub fn home_sidebar_header(
                 .items_center()
                 .pl(px(10.))
                 .pr(px(8.))
-                .child(
+                .when(std::env::var_os("CODEX_GPUI_ACP").is_some(),|d|{
+                    let name=if std::env::var("CODEX_LITE_AGENT").as_deref()==Ok("antigravity"){"Gemini"}else{"ACP"};
+                    d.child(text(name,18.,22.,550.,t.text_default_nav))
+                })
+                .when(std::env::var_os("CODEX_GPUI_ACP").is_none(),|d|d.child(
                     div()
                         .id("mode-switch")
                         .role(gpui::Role::Button)
@@ -1146,7 +1150,7 @@ pub fn home_sidebar_header(
                                 .own_layer(Some(mode_switch)),
                         )
                         .children(mode.menu),
-                )
+                ))
                 .child(div().flex_1())
                 .when(available, |d| {
                     d.child(tooltip(
