@@ -162,6 +162,9 @@ pub(super) fn page(root: &mut Root, window: &mut Window, cx: &mut Context<Root>)
                 Ok(()) => {
                     this.sync_terminal(cx);
                     host_settings::apply(cx);
+                    if e.0.iter().any(|(key, _)| matches!(*key, "host.lite-project-order-sync" | "host.lite-project-desktop-sync")) {
+                        this.refresh_local_projects(cx);
+                    }
                 }
                 Err(error) => {
                     eprintln!("codex-gpui: settings.write: {error:#}");

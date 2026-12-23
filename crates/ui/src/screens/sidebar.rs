@@ -331,6 +331,8 @@ pub struct HomeSidebar {
     /// `(thread id, row label, updated timestamp)` in `thread/list` order.
     threads: Vec<(String, SharedString, i64)>,
     projects: Vec<Project>,
+    membership: projects::Membership,
+    project_owners: HashMap<String, SharedString>,
     local_projects: bool,
     paused_projects: Vec<projects::PausedProject>,
     paused_expanded: bool,
@@ -507,6 +509,8 @@ impl HomeSidebar {
                 })
                 .collect(),
             projects: Vec::new(),
+            membership: Default::default(),
+            project_owners: Default::default(),
             local_projects: false,
             paused_projects: Vec::new(),
             paused_expanded: false,
@@ -574,6 +578,7 @@ impl HomeSidebar {
 
     pub fn set_projects(&mut self, projects: Vec<Project>, cx: &mut Context<Self>) {
         self.projects = projects;
+        self.refresh_project_owners();
         self.projects_state = ListState::Ready;
         self.worktree_tip = false;
         self.worktree_tip_epoch += 1;
@@ -961,19 +966,11 @@ impl HomeSidebar {
             .into_any_element()
     }
 
-    /// The loaded chats that run in `project`'s root, in `thread/list` order.
-    // shortcut: matches the first root only; the original also reads `thread-project-assignments`
-    // and every root. Upgrade when a project must list chats started outside its first root.
     fn project_chats<'a>(
         &'a self,
         project: &'a Project,
     ) -> impl Iterator<Item = &'a (String, SharedString, i64)> {
-        self.threads.iter().filter(move |(id, _, _)| {
-            project
-                .root
-                .as_ref()
-                .is_some_and(|root| self.cwds.get(id) == Some(root))
-        })
+        self.threads.iter().filter(move |(id, _, _)| self.belongs_to_project(id, &project.id))
     }
 
     /// The Projects index's `Updated`: the newest of the project's own `updatedAt` and its
@@ -1113,6 +1110,7 @@ impl HomeSidebar {
             .collect();
         self.threads_state = ListState::Ready;
         self.cwds = thread_cwds(threads);
+        self.refresh_project_owners();
         self.pinned = pinned_ids(threads);
         for thread in threads {
             if thread.status == ThreadStatus::Active {
@@ -1142,6 +1140,7 @@ impl HomeSidebar {
             .insert(0, (thread.id.clone(), label, thread.updated_at));
         self.cwds
             .insert(thread.id.clone(), thread.cwd.clone().into());
+        self.refresh_project_owners();
         self.reindex_sections();
         self.set_running(&thread.id, thread.status == ThreadStatus::Active, cx);
         if self.activity_clock.is_some() && thread.created_at >= self.activity_started_at {

@@ -46,8 +46,11 @@ use url::Url;
 mod app_tools;
 mod state_fields;
 mod project_layout;
+mod project_sync;
 use ui::screens::sidebar::projects::PausedProject;
-pub type SidebarProjects = (Vec<Project>, Vec<PausedProject>);
+pub type SidebarProjects = (
+    Vec<Project>, Vec<PausedProject>, ui::screens::sidebar::projects::Membership,
+);
 pub use app_tools::{AppToolEvents, AppTools, ToolEvent};
 mod automation_schedule;
 pub mod automation_source;
@@ -170,7 +173,15 @@ pub trait Host: Send + Sync {
     }
 
     fn sidebar_projects(&self) -> Result<SidebarProjects> {
-        self.projects().map(|rows| (rows, Vec::new()))
+        self.projects().map(|rows| (rows, Vec::new(), Default::default()))
+    }
+
+    fn record_project_change(&self, _kind: &str, _id: &str, _input: &Value) -> Result<()> {
+        Ok(())
+    }
+
+    fn move_chat_to_project(&self, _thread: &str, _id: &str) -> Result<()> {
+        bail!("This host cannot move chats")
     }
 
     fn arrange_project(&self, _id: &str, _pause: bool, _target: Option<&str>) -> Result<()> {
@@ -630,7 +641,15 @@ fn project_rows(
         {
             continue;
         }
-        let root = roots.first().and_then(Value::as_str);
+        let mut root = roots.first().and_then(Value::as_str);
+        if cfg!(windows) && roots.len()>1 {
+            for candidate in roots.iter().filter_map(Value::as_str) {
+                if exists(candidate,&normalized_project_path(candidate))? != Some(false) {
+                    root=Some(candidate);
+                    break;
+                }
+            }
+        }
         let normalized = root.map(normalized_project_path);
         let worktree = root
             .zip(normalized.as_deref())
@@ -714,7 +733,13 @@ pub(crate) async fn create_server_project(
     paths: &[String],
     appearance: Option<Value>,
 ) -> Result<String> {
+    let (root, _) = create_server_row(bridge, name, paths, appearance).await?;
+    Ok(root)
+}
+
+async fn create_server_row(bridge:&Bridge, name:&str, paths:&[String], appearance:Option<Value>)->Result<(String,Value)> {
     let root = paths.first().context("Add a project folder")?;
+    bridge.initialize("codex-gpui",env!("CARGO_PKG_VERSION")).await?;
     let fallback = root
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -725,7 +750,7 @@ pub(crate) async fn create_server_project(
     } else {
         name.trim()
     };
-    let _: Value = bridge
+    let reply: Value = bridge
         .request(
             "project/create",
             json!({
@@ -736,7 +761,7 @@ pub(crate) async fn create_server_project(
             }),
         )
         .await?;
-    Ok(root.clone())
+    Ok((root.clone(),reply))
 }
 
 pub(crate) async fn app_server_projects(
@@ -975,6 +1000,16 @@ impl LocalHost {
     }
 
     fn read_global_fields(&self, keys: &[&str], projects: bool, overlay: bool) -> Result<Value> {
+        if cfg!(windows) && overlay && !keys.is_empty() && keys.iter().all(|k|
+            matches!(*k, "local-projects" | "project-order" | "thread-project-assignments" | "projectless-thread-ids" | "pinned-project-ids" | project_layout::KEY))
+        {
+            let mut view = self.project_view()?;
+            let mut selected=json!({});
+            for key in keys {
+                if let Some(v)=view.get_mut(*key){ selected[*key]=v.take(); }
+            }
+            return Ok(selected);
+        }
         let path = self.home.join(".codex-global-state.json");
         let mut state = match fs::read(path) {
             Ok(bytes) => state_fields::select(&bytes, keys, projects)?,
@@ -1817,28 +1852,40 @@ impl Host for LocalHost {
 
     fn sidebar_projects(&self) -> Result<SidebarProjects> {
         if !cfg!(windows) {
-            return self.projects().map(|rows| (rows, Vec::new()));
+            return self.projects().map(|rows| (rows, Vec::new(), Default::default()));
         }
-        let mut state = self.read_global_fields(
-            &["local-projects", "pinned-project-ids", "project-order", project_layout::KEY], true, true,
-        )?;
+        let mut state = self.project_view()?;
+        let mut membership = project_sync::membership(&state);
+        #[cfg(windows)]
+        { membership.sync_notice = self.reconcile_desktop(); }
         let paused = project_layout::split(&mut state).into_iter()
             .map(|(id, name, root)| PausedProject {
                 id: id.into(), label: name.into(), root: root.map(Into::into),
             }).collect();
         let active = project_rows(&state, &self.home, |path, _| Ok(Some(Path::new(path).exists())))?;
-        Ok((active, paused))
+        Ok((active, paused, membership))
     }
 
     fn arrange_project(&self, id: &str, pause: bool, target: Option<&str>) -> Result<()> {
         ensure!(cfg!(windows), "Windows only");
-        self.update_global_state(|state| project_layout::arrange(state, id, pause, target))
+        self.arrange_shared(id, pause, target)
+    }
+
+    fn move_chat_to_project(&self, thread: &str, id: &str) -> Result<()> {
+        self.assign_chat(thread, id)
+    }
+
+    fn record_project_change(&self, kind:&str, id:&str, data:&Value)->Result<()> {
+        #[cfg(windows)]
+        self.record_desktop(kind,id,data)?;
+        Ok(())
     }
 
     fn projects(&self) -> Result<Vec<Project>> {
-        // CLI 0.146 does not implement project/list. Windows keeps the official
-        // roots readable and applies this client's changes through its overlay.
-        if let Some(bridge) = self.bridge.as_ref().filter(|_| !cfg!(windows)) {
+        if cfg!(windows) {
+            return project_rows(&self.project_view()?, &self.home, |path, _| Ok(Some(Path::new(path).exists())));
+        }
+        if let Some(bridge) = self.bridge.as_ref().filter(|b| !b.is_acp()) {
             return pollster::block_on(app_server_projects(
                 bridge,
                 &self.home,
@@ -1855,12 +1902,16 @@ impl Host for LocalHost {
     }
 
     fn terminal_workspaces(&self, thread_id: &str, cwd: &str) -> Result<Vec<String>> {
-        let state = match fs::read(self.home.join(".codex-global-state.json")) {
-            Ok(bytes) => Some(state_fields::select(
-                &bytes, &["local-projects", "thread-project-assignments"], false,
-            )?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
+        let state = if cfg!(windows) {
+            let mut state = self.project_view()?;
+            if state["thread-project-assignments"][thread_id].is_null()
+                && let Some(id) = project_sync::membership(&state).owner(thread_id, cwd)
+            {
+                state["thread-project-assignments"][thread_id] = json!({"projectKind":"local","projectId":id});
+            }
+            Some(state)
+        } else {
+            Some(self.read_global_fields(&["local-projects", "thread-project-assignments"], false, true)?)
         };
         Ok(crate::terminal::source_directories(
             state.as_ref(),
@@ -1908,20 +1959,22 @@ impl Host for LocalHost {
             .context("resolve selected project folder")?;
         ensure!(root.is_dir(), "selected project must be a folder");
         let root = root.to_str().context("project path must be UTF-8")?;
-        if let Some(bridge) = self.bridge.as_ref().filter(|_| !cfg!(windows)) {
+        if let Some(bridge) = self.bridge.as_ref().filter(|b| !b.is_acp()) {
             let projects = self.projects()?;
             if !projects
                 .iter()
-                .any(|project| project.root.as_deref() == Some(root))
+                .any(|project| project.roots.iter().any(|p| p.as_ref() == root || Path::new(p.as_ref()).canonicalize().ok().as_deref() == Some(Path::new(root))))
             {
                 let name = Path::new(root)
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or(root);
-                let _: Value = pollster::block_on(bridge.request(
+                pollster::block_on(bridge.initialize("codex-gpui", env!("CARGO_PKG_VERSION")))?;
+                let reply: Value = pollster::block_on(bridge.request(
                     "project/import",
                     json!({"name": name, "roots": [{"path": root}], "idempotencyKey": crate::uuid_v4()}),
                 ))?;
+                if let Some(id)=reply["project"]["id"].as_str(){self.record_project_change("create", id,&reply)?;}
             }
             return Ok(root.to_owned());
         }
@@ -1989,6 +2042,7 @@ impl Host for LocalHost {
         } else {
             None
         };
+        let mut registered = false;
         let result = (|| {
             let mut paths = Vec::new();
             for root in created.iter().chain(roots) {
@@ -2004,8 +2058,11 @@ impl Host for LocalHost {
                     paths.push(root);
                 }
             }
-            if let Some(bridge) = self.bridge.as_ref().filter(|_| !cfg!(windows)) {
-                return pollster::block_on(create_server_project(bridge, name, &paths, appearance));
+            if let Some(bridge) = self.bridge.as_ref().filter(|b| !b.is_acp()) {
+                let (root,reply)=pollster::block_on(create_server_row(bridge, name, &paths, appearance))?;
+                registered = true;
+                if let Some(id)=reply["project"]["id"].as_str(){self.record_project_change("create",id,&reply)?;}
+                return Ok(root);
             }
             let threads: Vec<_> = threads
                 .iter()
@@ -2101,7 +2158,7 @@ impl Host for LocalHost {
             })?;
             Ok(paths.swap_remove(0))
         })();
-        if result.is_err()
+        if !registered && result.is_err()
             && let Some(folder) = &created
         {
             let _ = fs::remove_dir(folder);
@@ -2822,6 +2879,14 @@ impl Host for CloudHost {
 
     fn arrange_project(&self, id: &str, pause: bool, target: Option<&str>) -> Result<()> {
         self.local.arrange_project(id, pause, target)
+    }
+
+    fn move_chat_to_project(&self, thread: &str, id: &str) -> Result<()> {
+        self.local.move_chat_to_project(thread, id)
+    }
+
+    fn record_project_change(&self,kind:&str,id:&str,data:&Value)->Result<()> {
+        self.local.record_project_change(kind,id,data)
     }
 
     fn terminal_workspaces(&self, thread_id: &str, cwd: &str) -> Result<Vec<String>> {

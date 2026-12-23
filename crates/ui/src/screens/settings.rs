@@ -1513,6 +1513,10 @@ impl SettingsPane {
                 .role(gpui::Role::Switch)
                 .aria_label(if key == "host.lite-tool-suggest" {
                     "未導入ツールの自動提案"
+                } else if key == "host.lite-project-order-sync" {
+                    "Codex とプロジェクトの並び順を共有"
+                } else if key == "host.lite-project-desktop-sync" {
+                    "公式アプリの終了後にプロジェクトを反映"
                 } else {
                     key
                 })
@@ -1892,6 +1896,18 @@ impl SettingsPane {
                             &[("always", "毎回確認"), ("first", "初回のみ"), ("explicit", "指定した編集を許可")],
                             t, window, cx,
                         ),
+                    ),
+                    #[cfg(windows)]
+                    row(
+                        "Codex とプロジェクトの並び順を共有",
+                        Some("オンではローカルの Codex と同じ順序を使います。オフでは Lite 専用の並び順を保存します。休止は常に Lite だけに反映されます。"),
+                        self.toggle("host.lite-project-order-sync", true, t, window, cx),
+                    ),
+                    #[cfg(windows)]
+                    row(
+                        "公式アプリの終了後にプロジェクトを反映",
+                        Some("オンの間に Lite で行った変更を記録し、公式アプリを完全終了して Lite に戻ったとき、バックアップ後に公式の一覧を更新します。競合した変更は保留します。"),
+                        self.toggle("host.lite-project-desktop-sync", false, t, window, cx),
                     ),
                     #[cfg(not(windows))]
                     row(

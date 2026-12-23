@@ -7,6 +7,7 @@ pub enum ProjectCommand {
     /// `Pin` (`true`) or `Unpin`: the global state's `pinned-project-ids`.
     Pin(bool),
     MarkRead,
+    MoveChat(String),
     Archive,
     Arrange {
         paused: bool,
@@ -88,7 +89,20 @@ pub(super) fn movable(
         paused,
     };
     let target = id.clone();
-    row.on_drag(drag, |drag: &ProjectDrag, _, _, cx| {
+    let project = id.clone();
+    row.when(!paused, |row| {
+        row.drag_over::<ChatDrag>(|style, _, _, cx| style.bg(cx.theme().background_accent))
+            .on_drop(move |chat: &ChatDrag, window, cx| {
+                window.dispatch_action(
+                    Box::new(ProjectMenuAction {
+                        project: project.to_string(),
+                        command: ProjectCommand::MoveChat(chat.id.clone()),
+                    }),
+                    cx,
+                );
+            })
+    })
+    .on_drag(drag, |drag: &ProjectDrag, _, _, cx| {
         cx.new(|_| drag.clone())
     })
     .drag_over::<ProjectDrag>(move |style, drag, _, cx| {
@@ -226,5 +240,96 @@ impl HomeSidebar {
             }
         }
         Some(group)
+    }
+}
+
+/// Resolve once when the project or thread snapshot changes, never per rendered row.
+/// An explicit None means intentionally unassigned, including a non-local project.
+#[derive(Default)]
+pub struct Membership {
+    pub sync_notice: Option<String>,
+    pub assignments: HashMap<String, Option<String>>,
+    roots: Vec<(String, SharedString)>,
+}
+
+fn path_key(path: &str) -> String {
+    if path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':') || path.starts_with("//") {
+        let path = path.replace('\\', "/").to_lowercase();
+        let path = path.trim_end_matches('/');
+        if let Some(unc) = path.strip_prefix("//?/unc/") {
+            return format!("//{unc}");
+        }
+        return path.strip_prefix("//?/").unwrap_or(path).to_owned();
+    }
+    path.trim_end_matches('/').to_owned()
+}
+
+impl Membership {
+    pub fn add_root(&mut self, project: &str, path: &str) {
+        if !path.is_empty() {
+            self.roots
+                .push((path_key(path), project.to_string().into()));
+        }
+    }
+
+    pub fn owner(&self, thread: &str, cwd: &str) -> Option<&str> {
+        if let Some(value) = self.assignments.get(thread) {
+            return value.as_deref();
+        }
+        if cwd.is_empty() {
+            return None;
+        }
+        let path = path_key(cwd);
+        let mut best = None;
+        let mut length = 0;
+        for (root, id) in &self.roots {
+            if (best.is_none() || root.len() > length)
+                && path
+                    .strip_prefix(root.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            {
+                best = Some(id.as_ref());
+                length = root.len();
+            }
+        }
+        best
+    }
+}
+
+impl HomeSidebar {
+    pub fn set_membership(&mut self, membership: Membership) {
+        self.membership = membership;
+    }
+
+    pub fn belongs_to_project(&self, thread: &str, id: &str) -> bool {
+        self.project_owners
+            .get(thread)
+            .is_some_and(|owner| owner.as_ref() == id)
+    }
+
+    pub(super) fn refresh_project_owners(&mut self) {
+        let mut fallback = Membership::default();
+        let index = if self.membership.roots.is_empty() && self.membership.assignments.is_empty() {
+            for p in &self.projects {
+                for path in &p.roots {
+                    fallback.add_root(&p.id, path);
+                }
+            }
+            &fallback
+        } else {
+            &self.membership
+        };
+        self.project_owners.clear();
+        for (thread, _, _) in &self.threads {
+            let cwd = self
+                .cwds
+                .get(thread)
+                .map(|s| s.as_ref())
+                .unwrap_or_default();
+            if let Some(id) = index.owner(thread, cwd) {
+                self.project_owners
+                    .insert(thread.clone(), id.to_owned().into());
+            }
+        }
     }
 }

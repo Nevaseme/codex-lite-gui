@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","MoveChat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -93,6 +93,13 @@ foreach ($key in 'Alpha','Beta','Gamma') {
 $shared="$env:CODEX_HOME/.codex-global-state.json"
 $overlay="$env:CODEX_HOME/.codex-lite-state.json"
 @{'local-projects'=$projects;'project-order'=@('Alpha','Beta','Gamma')} |ConvertTo-Json -Depth 8 |Set-Content -LiteralPath $shared -Encoding utf8NoBOM
+if($Navigation -eq 'MoveChat'){
+    $env:CODEX_SQLITE_HOME=$env:CODEX_HOME
+    $env:OPENAI_API_KEY=$null
+    $env:CODEX_API_KEY=$null
+    python -B -X utf8 "$PSScriptRoot/project_moves.py" seed
+    if($LASTEXITCODE){throw 'Synthetic project initialization failed'}
+}
 $hash=(Get-FileHash -LiteralPath $shared).Hash
 $ui=$null
 $hwnd=0
@@ -158,7 +165,7 @@ function Confirm-Layout([string]$order,[string]$paused) {
         if(Test-Path -LiteralPath $overlay){
             $s=Get-Content -LiteralPath $overlay -Raw|ConvertFrom-Json -AsHashtable
             if($s.ContainsKey('local-projects') -or $s.ContainsKey('thread-project-assignments')){throw 'Unexpected data mutation'}
-            if(($s['project-order'] -join ',') -eq $order -and ($s['lite-paused-project-ids'] -join ',') -eq $paused){
+            if(($s['lite-project-order'] -join ',') -eq $order -and ($s['lite-paused-project-ids'] -join ',') -eq $paused){
                 Write-Host "Verified order [$order] paused [$paused]"
                 return
             }
@@ -342,6 +349,24 @@ try{
     }
     if ($Navigation) {
         switch ($Navigation) {
+            MoveChat {
+                $null=Get-TestRect '^QA-MoveChat$'
+                $rows=@(Get-TestElements|Where-Object {$_.Current.Name -match '^QA-(Alpha|Beta|Gamma)$'})
+                if($rows.Count -ne 3){throw "Duplicate or missing projects: $($rows.Count)"}
+                $before=Get-TestRect '^QA-MoveChat$'
+                if($before.Y -gt (Get-TestRect '^QA-Beta$').Y){throw 'Wrong initial membership'}
+                Move-TestProject '^QA-MoveChat$' '^QA-Beta$'
+                Start-Sleep -Seconds 3
+                python -B -X utf8 "$PSScriptRoot/project_moves.py" check
+                if($LASTEXITCODE){throw 'Drop did not persist'}
+                Close-LayoutWindow
+                $cycle=2
+                Open-LayoutWindow
+                $after=Get-TestRect '^QA-MoveChat$'
+                if($after.Y -le (Get-TestRect '^QA-Beta$').Y -or $after.Y -ge (Get-TestRect '^QA-Gamma$').Y){throw 'Wrong membership after restart'}
+                Write-Host 'Verified chat drag to Beta and restart'
+                return
+            }
             SignedOut {
                 $null=Get-TestRect '^モデル：Gemini Helium$'
                 if((Get-Content $env:LITE_ACP_LOG -Raw) -match 'initialized|answered'){throw 'Model called without sending'}
@@ -581,6 +606,23 @@ try{
                 Assert-Pref 'lite-office-confirm' 'first'
                 Invoke-TestClick '^毎回確認$'
                 Assert-Pref 'lite-office-confirm' 'always'
+                for($i=0;$i -lt 12;$i++){
+                    $sync=Get-TestRect '^公式アプリの終了後にプロジェクトを反映$'
+                    if($sync.Y -le $y){break}
+                    if($ui.HasExited -or [WindowSmoke]::Find($ui.Id) -ne $hwnd -or
+                        ![WindowSmoke]::PostMessage($hwnd,0x20A,(-120 -shl 16),(($y -shl 16) -bor $x))){throw 'Wheel message failed'}
+                    Start-Sleep -Milliseconds 180
+                }
+                foreach($want in @($false,$true)){
+                    Invoke-TestClick '^Codex とプロジェクトの並び順を共有$'
+                    Assert-Pref 'lite-project-order-sync' $want
+                }
+                Write-Host 'Saved project order sharing off and on'
+                foreach($want in @($true,$false)){
+                    Invoke-TestClick '^公式アプリの終了後にプロジェクトを反映$'
+                    Assert-Pref 'lite-project-desktop-sync' $want
+                }
+                Write-Host 'Saved opt-in project reconciliation on and off'
                 Invoke-TestClick '^(外観|Appearance)$'
                 Invoke-TestClick '^Light$'
                 if((Get-Content -LiteralPath "$d/state.json" -Raw|ConvertFrom-Json).theme -ne 'light'){throw 'Appearance not changed'}

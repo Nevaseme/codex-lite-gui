@@ -634,6 +634,7 @@ pub struct Root {
     diff_confirmation: Option<Entity<ui::confirmation::Confirmation>>,
     automation_editor: Option<Entity<automations::editor::Editor>>,
     new_project: Option<Entity<ui::screens::new_project::Dialog>>,
+    project_edit_base: Option<serde_json::Value>,
     /// The open dialog came from the composer: its close returns focus there.
     dialog_to_composer: bool,
     /// `/memories` switches for the chat the Home composer starts next.
@@ -1123,6 +1124,7 @@ impl Root {
             #[cfg(windows)]
             if active {
                 this.sync_diff_watch(cx);
+                this.refresh_local_projects(cx);
             }
             if qa::ENABLED {
                 this.qa_work_started |= active;
@@ -1264,6 +1266,7 @@ impl Root {
             diff_confirmation: None,
             automation_editor: None,
             new_project: None,
+            project_edit_base: None,
             dialog_to_composer: false,
             new_chat_memory: None,
             thread_memory: HashMap::new(),
@@ -2032,6 +2035,23 @@ impl Root {
         }
     }
 
+    /// Refresh local project changes on activation without waking the CLI or cloud tasks.
+    fn refresh_local_projects(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(windows) || self.host_id != "local" || matches!(self.sidebar.read(cx).projects_state, ListState::Loading) { return; }
+        let host = self.host.clone();
+        let read = cx.background_spawn(async move { host.sidebar_projects() });
+        self.project_load = Some(cx.spawn(async move |this, cx| {
+            let result = read.await;
+            this.update(cx, |this, cx| {
+                if this.host_id != "local" {return}
+                match result {
+                    Ok(rows) => this.set_projects(rows, cx),
+                    Err(error) => eprintln!("codex-gpui: project refresh: {error:#}"),
+                }
+            }).ok();
+        }));
+    }
+
     fn load_projects(&mut self, cx: &mut Context<Self>) {
         self.sidebar
             .update(cx, |s, cx| s.set_projects_state(ListState::Loading, cx));
@@ -2046,7 +2066,7 @@ impl Root {
                 let projects =
                     host::app_server_projects(&bridge, std::path::Path::new(""), json!({}), false)
                         .await;
-                (projects.map(|rows| (rows, Vec::new())), Ok(Vec::new()))
+                (projects.map(|rows| (rows, Vec::new(), Default::default())), Ok(Vec::new()))
             }
         });
         self.project_load = Some(cx.spawn(async move |this, cx| {
@@ -2258,9 +2278,12 @@ impl Root {
     /// The sidebar's projects, and Home's `/project` choices: the ones with a root on disk.
     fn set_projects(
         &mut self,
-        (projects, paused): host::SidebarProjects,
+        (projects, paused, membership): host::SidebarProjects,
         cx: &mut Context<Self>,
     ) {
+        if let Some(note) = membership.sync_notice.as_ref() {
+            self.toast(Toast::info(note.clone()),cx);
+        }
         hotkey::projects(self, &projects, cx);
         let choices = projects
             .iter()
@@ -2273,6 +2296,7 @@ impl Root {
         self.show_projects(Ok(projects.as_slice()), cx);
         let local = self.host_id == "local";
         self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_membership(membership);
             sidebar.set_paused_projects(paused, local);
             sidebar.set_projects(projects, cx);
         });

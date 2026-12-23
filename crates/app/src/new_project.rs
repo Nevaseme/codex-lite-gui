@@ -78,6 +78,7 @@ impl Root {
 
     fn close_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_project = None;
+        self.project_edit_base = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -120,6 +121,7 @@ impl Root {
     ) {
         let host = self.host.clone();
         let appearance_changed = dialog.read(cx).appearance_changed();
+        let base = self.project_edit_base.clone();
         // A rename from the Projects page stays on the page, which shows the new name.
         let stay = project_id.is_some() && self.state.route == crate::Route::Projects;
         let threads = self
@@ -138,15 +140,26 @@ impl Root {
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Project host is disconnected"))?;
                 let root = if let Some(project_id) = project_id {
-                    update_project(
+                    let reply = update_project(
                         bridge,
                         &project_id,
+                        base.as_ref(),
                         &name,
                         &sources,
                         appearance,
                         appearance_changed,
                     )
                     .await?;
+                    if host_id == "local" {
+                        cx.background_spawn(async move {
+                            host.record_project_change(
+                                "edit",
+                                &project_id,
+                                &json!({"base":base,"project":reply["project"]}),
+                            )
+                        })
+                        .await?;
+                    }
                     sources.first().cloned().unwrap_or_default()
                 } else if host_id == "local" {
                     cx.background_spawn(async move {
@@ -192,6 +205,8 @@ impl Root {
     ) {
         let bridge = self.bridge.clone();
         let id = action.id.clone();
+        let host = self.host.clone();
+        let local = self.host_id == "local";
         let command = action.command.clone();
         let before = self
             .sidebar
@@ -201,12 +216,24 @@ impl Root {
             .position(|project| project.id.as_ref() == id)
             .and_then(|index| index.checked_sub(1))
             .map(|index| self.sidebar.read(cx).projects()[index].id.to_string());
+        let expected = self
+            .sidebar
+            .read(cx)
+            .projects()
+            .iter()
+            .find(|p| p.id.as_ref() == id)
+            .map(|p| {
+                (
+                    p.label.to_string(),
+                    p.roots.iter().map(|r| r.to_string()).collect::<Vec<_>>(),
+                )
+            });
         let answer = (command == "delete").then(|| {
             window.prompt(
                 gpui::PromptLevel::Warning,
-                "Remove project?",
-                Some("This removes the project from the sidebar. Files on disk are not deleted."),
-                &["Cancel", "Remove"],
+                "プロジェクトを削除しますか？",
+                Some("Codex の共有プロジェクト登録を削除します。フォルダーやファイルは削除しません。"),
+                &["キャンセル", "削除"],
                 cx,
             )
         });
@@ -217,6 +244,7 @@ impl Root {
                 {
                     return Ok(None);
                 }
+                bridge.initialize("codex-gpui",env!("CARGO_PKG_VERSION")).await?;
                 match command.as_str() {
                     "edit" => {
                         let value: serde_json::Value = bridge
@@ -236,9 +264,23 @@ impl Root {
                         Ok(None)
                     }
                     "delete" => {
+                        let mut base = serde_json::Value::Null;
+                        if cfg!(windows) && let Some((name,roots)) = expected {
+                            let value: serde_json::Value = bridge.request("project/read",json!({"projectId":id})).await?;
+                            let current = &value["project"];
+                            anyhow::ensure!(current["name"] == name && current["roots"].as_array().is_some_and(|rows|
+                                rows.iter().filter_map(|r|r["path"].as_str()).eq(roots.iter().map(String::as_str))),
+                                "登録内容が変わりました。プロジェクトを確認してから再試行してください");
+                            base=current.clone();
+                        }
                         let _: serde_json::Value = bridge
                             .request("project/delete", json!({"projectId": id}))
                             .await?;
+                        if local {
+                            cx.background_spawn(async move {
+                                host.record_project_change("delete",&id,&json!({"base":base}))
+                            }).await?;
+                        }
                         Ok(None)
                     }
                     _ => anyhow::bail!("Unknown project action"),
@@ -250,6 +292,7 @@ impl Root {
                     this.open_new_project(window, cx);
                     if let Some(dialog) = &this.new_project {
                         let host_id = this.host_id.clone();
+                        this.project_edit_base = Some(project.clone());
                         dialog.update(cx, |dialog, cx| dialog.edit(&project, host_id, cx));
                     }
                 }
@@ -265,15 +308,22 @@ impl Root {
 async fn update_project(
     bridge: &bridge::Bridge,
     id: &str,
+    base: Option<&serde_json::Value>,
     name: &str,
     roots: &[String],
     appearance: Option<serde_json::Value>,
     appearance_changed: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<serde_json::Value> {
     anyhow::ensure!(!name.trim().is_empty(), "A project needs a name");
     let mut current: serde_json::Value = bridge
         .request("project/read", json!({"projectId": id}))
         .await?;
+    if let Some(base) = base {
+        anyhow::ensure!(
+            base == &current["project"],
+            "編集中に別のアプリでプロジェクトが更新されました。編集を閉じて開き直してください"
+        );
+    }
     let mut metadata = current["project"]
         .get_mut("metadata")
         .map(serde_json::Value::take)
@@ -282,7 +332,7 @@ async fn update_project(
     if appearance_changed {
         metadata = host::project_metadata(metadata, appearance)?;
     }
-    let _: serde_json::Value = bridge
+    let reply: serde_json::Value = bridge
         .request(
             "project/update",
             json!({
@@ -292,7 +342,7 @@ async fn update_project(
             }),
         )
         .await?;
-    Ok(())
+    Ok(reply)
 }
 
 /// Lists the subfolders of `path` on `bridge`'s host, or of the folder that holds its Codex home

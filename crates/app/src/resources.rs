@@ -402,3 +402,52 @@ mod tests {
         assert!(sample().unwrap().groups[0] > 0);
     }
 }
+
+/// Fail closed on enumeration failures. Desktop editions use ChatGPT.exe or
+/// Codex.exe. The lowercase CLI may remain running for the current Lite session.
+pub(crate) fn desktop_running() -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError};
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return true;
+    }
+    let snapshot = Handle(snapshot);
+    let mut entry = PROCESSENTRY32W::default();
+    entry.dwSize = std::mem::size_of_val(&entry) as u32;
+    if unsafe { Process32FirstW(snapshot.0, &mut entry) } == 0 {
+        return true;
+    }
+    loop {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|&v| v == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+        if name.eq_ignore_ascii_case("ChatGPT.exe") {
+            return true;
+        }
+        if name.eq_ignore_ascii_case("codex.exe") {
+            let Some(h) = process(entry.th32ProcessID) else {
+                return true;
+            };
+            let mut path = [0u16; 1024];
+            let mut len = path.len() as u32;
+            if unsafe { QueryFullProcessImageNameW(h.0, 0, path.as_mut_ptr(), &mut len) } == 0 {
+                return true;
+            }
+            let path = String::from_utf16_lossy(&path[..len as usize])
+                .replace('\\', "/")
+                .to_lowercase();
+            if !path.ends_with("/resources/codex.exe")
+                && !path.contains("/bin/")
+                && !path.contains("/vendor/")
+            {
+                return true;
+            }
+        }
+        if unsafe { Process32NextW(snapshot.0, &mut entry) } == 0 {
+            return unsafe { GetLastError() } != ERROR_NO_MORE_FILES;
+        }
+    }
+}

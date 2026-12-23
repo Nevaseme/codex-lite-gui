@@ -28,6 +28,15 @@ impl Root {
                     host.arrange_project(&id, paused, target.as_deref())
                 });
             }
+            ProjectCommand::MoveChat(thread) => {
+                if self.host_id != "local" || !cfg!(windows) {
+                    return;
+                }
+                if !self.threads.iter().any(|t| t.id == thread) {
+                    return;
+                }
+                self.store_project(cx, move |host| host.move_chat_to_project(&thread, &id));
+            }
             ProjectCommand::Pin(pinned) => {
                 self.store_project(cx, move |host| host.set_project_pinned(&id, pinned));
             }
@@ -74,6 +83,7 @@ impl Root {
         change: impl FnOnce(&dyn host::Host) -> Result<()> + Send + 'static,
     ) {
         let host = self.host.clone();
+        let origin = host.clone();
         let task = cx.spawn(async move |this, cx| -> Result<()> {
             let result = cx
                 .background_spawn(async move {
@@ -82,10 +92,19 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| match result {
-                Ok(projects) => this.set_projects(projects, cx),
+                Ok(projects) => {
+                    if Arc::ptr_eq(&this.host, &origin) {
+                        this.project_load = None;
+                        this.set_projects(projects, cx);
+                    }
+                }
                 Err(error) => {
                     eprintln!("codex-gpui: cannot update project: {error:#}");
-                    this.toast(Toast::danger("Failed to update project"), cx);
+                    this.toast(
+                        Toast::danger("プロジェクトを更新できませんでした")
+                            .description(format!("{error}")),
+                        cx,
+                    );
                 }
             })
         });
@@ -98,22 +117,12 @@ impl Root {
         Some(project.label.to_string())
     }
 
-    /// The loaded chats whose cwd is one of the project's roots or inside one.
-    // shortcut: matches by cwd only, not `thread-project-assignments`; read that atom if moved chats must count.
+    /// Archive and mark-read must target the exact same set as the sidebar.
     pub(crate) fn project_threads(&self, id: &str, cx: &App) -> Vec<String> {
         let sidebar = self.sidebar.read(cx);
-        let Some(project) = sidebar.projects().iter().find(|p| p.id.as_ref() == id) else {
-            return Vec::new();
-        };
         self.threads
             .iter()
-            .filter(|t| {
-                project.roots.iter().any(|root| {
-                    t.cwd
-                        .strip_prefix(root.as_ref())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                })
-            })
+            .filter(|t| sidebar.belongs_to_project(&t.id, id))
             .map(|t| t.id.clone())
             .collect()
     }
