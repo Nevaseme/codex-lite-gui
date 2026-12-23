@@ -53,7 +53,8 @@ fn worktree_label(id: &str) -> String {
     label
 }
 
-pub(super) fn discover(home: &Path, thread: &str, cwd: &str) -> Result<Vec<ReviewRepository>> {
+pub(super) fn discover(host: &LocalHost, thread: &str, cwd: &str) -> Result<Vec<ReviewRepository>> {
+    let home = &host.home;
     let cwd = Path::new(cwd);
     ensure!(cwd.is_absolute(), "review cwd must be absolute");
     let resolved = match cwd.canonicalize() {
@@ -66,36 +67,49 @@ pub(super) fn discover(home: &Path, thread: &str, cwd: &str) -> Result<Vec<Revie
         .canonicalize()
         .unwrap_or_else(|_| home.to_path_buf())
         .join("worktrees");
-    let state: Value = match fs::read(home.join(".codex-global-state.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("read review project assignments")?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(error) => return Err(error).context("read review project state"),
-    };
+    let state = host.read_global_fields(
+        &[
+            "local-projects",
+            "thread-project-assignments",
+            "projectless-thread-ids",
+        ],
+        true,
+        true,
+    )?;
     let projects = state["local-projects"].as_object();
-    let assignment = &state["thread-project-assignments"][thread];
-    let project = projects.and_then(|projects| {
-        if assignment["projectKind"] == "local" {
-            assignment["projectId"]
-                .as_str()
-                .and_then(|id| projects.values().find(|project| project["id"] == id))
-        } else {
-            projects
-                .values()
-                .filter_map(|project| {
-                    let score = project["rootPaths"]
-                        .as_array()?
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(|root| Path::new(root).canonicalize().ok())
-                        .filter(|root| cwd.starts_with(root))
-                        .map(|root| root.as_os_str().len())
-                        .max()?;
-                    Some((project, score))
-                })
-                .max_by_key(|(_, score)| *score)
-                .map(|(project, _)| project)
-        }
-    });
+    let project = if cfg!(windows) {
+        // The sidebar already resolved legacy IDs, explicit moves and opt-outs.
+        // Never pick a different project merely because cwd is inside its roots.
+        let membership = project_sync::membership(&state);
+        membership
+            .owner(thread, &cwd.to_string_lossy())
+            .and_then(|id| projects?.get(id))
+    } else {
+        let assignment = &state["thread-project-assignments"][thread];
+        projects.and_then(|projects| {
+            if assignment["projectKind"] == "local" {
+                assignment["projectId"]
+                    .as_str()
+                    .and_then(|id| projects.values().find(|project| project["id"] == id))
+            } else {
+                projects
+                    .values()
+                    .filter_map(|project| {
+                        let score = project["rootPaths"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter_map(|root| Path::new(root).canonicalize().ok())
+                            .filter(|root| cwd.starts_with(root))
+                            .map(|root| root.as_os_str().len())
+                            .max()?;
+                        Some((project, score))
+                    })
+                    .max_by_key(|(_, score)| *score)
+                    .map(|(project, _)| project)
+            }
+        })
+    };
     let roots = project.and_then(|project| project["rootPaths"].as_array());
     let mut candidates = roots
         .into_iter()

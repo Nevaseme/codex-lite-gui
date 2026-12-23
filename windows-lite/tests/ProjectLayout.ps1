@@ -157,22 +157,44 @@ function Move-TestProject([string]$from,[string]$to,[switch]$FromPaused) {
         $y=$b.Y+$b.Height/2
         Send-TestMouse 0x200 1 $x ($y-3)
         Send-TestMouse 0x200 1 $x $y
+        # A drop destination may move when an empty section appears during drag.
+        $now=Get-TestRect $to
+        Write-Verbose "Drag $from at $a to $to at $b. Target before release $now"
+        if(!$now.Contains([double]$x,[double]$y)){
+            $x=$now.X+[math]::Min($now.Width/2,80)
+            $y=$now.Y+$now.Height/2
+            Send-TestMouse 0x200 1 $x $y
+        }
     }finally{Send-TestMouse 0x202 0 $x $y}
     Start-Sleep -Milliseconds 600
 }
 function Confirm-Layout([string]$order,[string]$paused) {
+    $expected=($order.Split(',') | Where-Object {$_ -notin $paused.Split(',')}) -join ','
+    $visible=$null
     for($i=0;$i -lt 18;$i++){
         if(Test-Path -LiteralPath $overlay){
             $s=Get-Content -LiteralPath $overlay -Raw|ConvertFrom-Json -AsHashtable
             if($s.ContainsKey('local-projects') -or $s.ContainsKey('thread-project-assignments')){throw 'Unexpected data mutation'}
             if(($s['lite-project-order'] -join ',') -eq $order -and ($s['lite-paused-project-ids'] -join ',') -eq $paused){
-                Write-Host "Verified order [$order] paused [$paused]"
-                return
+                # The background save precedes the GPUI frame. Don't point the
+                # next gesture at the old row. Check the visible order too.
+                $active=foreach($e in Get-TestElements){
+                    $row=$e.Current
+                    if(!$row.IsOffscreen -and $row.Name -match '^QA-(Alpha|Beta|Gamma)$'){
+                        [pscustomobject]@{Name=$Matches[1];Y=$row.BoundingRectangle.Y}
+                    }
+                }
+                $visible=($active | Sort-Object Y | ForEach-Object {$_.Name}) -join ','
+                if($visible -eq $expected){
+                    Write-Host "Verified order [$order] paused [$paused] visible [$visible]"
+                    return
+                }
             }
         }
         Start-Sleep -Milliseconds 150
     }
-    throw "Unexpected layout, expected [$order] and [$paused]"
+    $actual=if(Test-Path -LiteralPath $overlay){Get-Content -LiteralPath $overlay -Raw|ConvertFrom-Json -AsHashtable}else{@{}}
+    throw "Unexpected layout, expected [$order] and [$paused], found [$($actual['lite-project-order'] -join ',')] and [$($actual['lite-paused-project-ids'] -join ',')], visible [$visible]"
 }
 function Open-LayoutWindow {
     $params=@{}

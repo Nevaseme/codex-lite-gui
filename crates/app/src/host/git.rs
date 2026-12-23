@@ -155,6 +155,9 @@ mod cloud_patch {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             checked(run(root, &["init"]).unwrap()).unwrap();
+            // This fixture asserts exact LF bytes even with Git for Windows defaults.
+            checked(run(root, &["config", "--local", "core.autocrlf", "false"]).unwrap()).unwrap();
+            checked(run(root, &["config", "--local", "core.eol", "lf"]).unwrap()).unwrap();
             fs::write(root.join("a.txt"), "before\n").unwrap();
             fs::write(root.join("b.txt"), "keep\n").unwrap();
             checked(run(root, &["add", "."]).unwrap()).unwrap();
@@ -202,6 +205,9 @@ mod cloud_patch {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
             checked(run(root, &["init"]).unwrap()).unwrap();
+            // This fixture asserts exact LF bytes even with Git for Windows defaults.
+            checked(run(root, &["config", "--local", "core.autocrlf", "false"]).unwrap()).unwrap();
+            checked(run(root, &["config", "--local", "core.eol", "lf"]).unwrap()).unwrap();
             fs::write(root.join("a.txt"), "before\n").unwrap();
             checked(run(root, &["add", "."]).unwrap()).unwrap();
             checked(

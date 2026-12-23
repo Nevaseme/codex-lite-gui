@@ -1235,7 +1235,7 @@ for line in sys.stdin:
         continue
     print(json.dumps({"id":request["id"],"result":result}), flush=True)
 "#;
-        let mut command = std::process::Command::new("python3");
+        let mut command = std::process::Command::new(if cfg!(windows) { "python.exe" } else { "python3" });
         command.args(["-u", "-c", SERVER]);
         let (bridge, _) = Bridge::spawn(command)?;
         let stale = Action::SaveServer {

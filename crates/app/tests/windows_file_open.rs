@@ -69,13 +69,22 @@ fn saved_editor_receives_the_actual_file() -> anyhow::Result<()> {
         })),
     ))?)?;
     assert_eq!(reply["success"], true);
-    let expected = format!("--goto\n{}:4:2", file.display());
     for _ in 0..100 {
-        if fs::read_to_string(&output).ok().as_deref() == Some(expected.as_str()) {
-            return Ok(());
+        if fs::read_to_string(&output).is_ok_and(|args| args.ends_with(":4:2")) {
+            break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(fs::read_to_string(output)?, expected);
+    // The shell may resolve the actual case of a Windows parent directory.
+    // Check the complete option, line and column and the identity of the file.
+    let args = fs::read_to_string(output)?;
+    let target = args
+        .strip_prefix("--goto\n")
+        .and_then(|arg| arg.strip_suffix(":4:2"))
+        .expect("expected one --goto path with line and column");
+    let target = std::path::Path::new(target);
+    assert!(target.is_absolute());
+    assert_eq!(target.file_name(), file.file_name());
+    assert_eq!(target.canonicalize()?, file.canonicalize()?);
     Ok(())
 }

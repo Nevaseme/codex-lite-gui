@@ -17,7 +17,35 @@ pub fn start(arguments: Vec<String>) -> Result<Option<Receiver<Vec<String>>>> {
     forward_or_bind(&path, arguments)
 }
 
+// Winsock's sockaddr_un holds at most 107 UTF-8 bytes, not 107 UTF-16 characters.
+// Keep existing short endpoints so older launchers can still forward to a running app.
+#[cfg(windows)]
+fn socket_path(path: &Path) -> Result<std::path::PathBuf> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let fits = |p: &Path| p.to_str().is_some_and(|s| s.len() < 108);
+    if fits(path) {
+        return Ok(path.to_owned());
+    }
+    let mut key = DefaultHasher::new();
+    path.hash(&mut key);
+    let name = format!("{:016x}.sock", key.finish());
+    // Keep each profile and ACP workspace separate, even for the same Windows user.
+    for root in ["LOCALAPPDATA", "APPDATA", "USERPROFILE"] {
+        if let Some(root) = std::env::var_os(root) {
+            let candidate = Path::new(&root).join("codex-gpui").join(&name);
+            if candidate.is_absolute() && fits(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+    anyhow::bail!("Lite の起動用ソケットを作成できる短いユーザーパスがありません")
+}
+
 fn forward_or_bind(path: &Path, arguments: Vec<String>) -> Result<Option<Receiver<Vec<String>>>> {
+    #[cfg(windows)]
+    let endpoint = socket_path(path)?;
+    #[cfg(windows)]
+    let path = endpoint.as_path();
     fs::create_dir_all(path.parent().context("instance socket has no parent")?)
         .context("create instance socket directory")?;
     match UnixStream::connect(path) {
@@ -74,8 +102,16 @@ fn remove_stale_socket(path: &Path) {
 
 #[cfg(target_os = "windows")]
 fn remove_stale_socket(path: &Path) {
-    // The connect was refused or found nothing, so no app listens on this file.
-    let _ = fs::remove_file(path);
+    use std::os::windows::fs::MetadataExt as _;
+    // A Windows AF_UNIX socket is a reparse point. Never delete a regular file,
+    // directory or symlink just because connecting to it failed.
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_attributes() & 0x400 != 0
+        && !meta.is_dir()
+        && !meta.is_symlink()
+    {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn serve(listener: UnixListener, sender: Sender<Vec<String>>) {
@@ -107,14 +143,36 @@ mod tests {
         assert_eq!(receiver.recv_blocking().unwrap(), arguments);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(windows)]
+    #[test]
+    fn long_profile_names_use_distinct_short_endpoints() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("長い名前".repeat(12));
+        let first = dir.join("one/instance.sock");
+        let second = dir.join("two/instance.sock");
+        let endpoint = socket_path(&first).unwrap();
+        assert!(endpoint.as_os_str().len() < 108);
+        assert_ne!(endpoint, socket_path(&second).unwrap());
+        fs::create_dir_all(endpoint.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&endpoint).unwrap();
+        drop(listener);
+        let receiver = forward_or_bind(&first, vec![]).unwrap().unwrap();
+        let args = vec!["作業場所".to_owned()];
+        assert!(forward_or_bind(&first, args.clone()).unwrap().is_none());
+        assert_eq!(receiver.recv_blocking().unwrap(), args);
+    }
+
     #[test]
     fn does_not_remove_a_regular_file_at_the_socket_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("instance.sock");
+        #[cfg(windows)]
+        let path = socket_path(&path).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"keep").unwrap();
 
         assert!(forward_or_bind(&path, vec![]).is_err());
-        assert_eq!(fs::read(path).unwrap(), b"keep");
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+        fs::remove_file(path).unwrap();
     }
 }

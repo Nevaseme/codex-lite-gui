@@ -3238,10 +3238,9 @@ mod tests {
             page.apply(&failed, Err("Connections unavailable".into()), cx);
         });
         app.run_until_parked();
-        let bounds = app
-            .debug_bounds(window.into(), "cloud-create-dialog")
-            .unwrap()
-            .unwrap();
+        let bounds = app.update(|cx| page.read(cx).current.dialog_bounds.get())
+            .expect("the create dialog was laid out");
+        assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
         assert!(bounds.left() >= px(0.) && bounds.right() <= px(800.));
         assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(600.));
         press(&mut app, "enter");

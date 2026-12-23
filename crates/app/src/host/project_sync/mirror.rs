@@ -25,12 +25,41 @@ fn snapshot(db: &Connection) -> Result<Value> {
     Ok(state)
 }
 
+// App-server may send extended drive/UNC paths. Compare ordered roots without
+// resolving symlinks, folding case, or collapsing relative path components.
+fn same_roots(a: &Value, b: &Value) -> bool {
+    fn spelling(path: &str) -> String {
+        let path = path.replace('\\', "/");
+        if let Some(unc) = path.strip_prefix("//?/UNC/") {
+            return format!("//{unc}");
+        }
+        if let Some(drive) = path.strip_prefix("//?/")
+            && drive.as_bytes().get(1..3) == Some(b":/")
+        {
+            return drive.to_owned();
+        }
+        path
+    }
+    let (Some(a), Some(b)) = (a.as_array(), b.as_array()) else {
+        return false;
+    };
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| match (x.as_str(), y.as_str()) {
+                (Some(x), Some(y)) => spelling(x) == spelling(y),
+                _ => false,
+            })
+}
+
 fn change(state: &mut Value, host: &str, kind: &str, id: &str, input: &Value) -> Result<()> {
     ensure!(!id.is_empty(), "Missing project id");
     let map = state[ALIASES][host]
         .as_object()
         .context("現在のPCの対応表がありません")?;
-    let legacy = map.iter().find(|(_, v)| **v == id).map(|(k, _)| k.clone());
+    let mut matching = map.iter().filter(|(_, v)| **v == id);
+    let legacy = matching.next().map(|(k, _)| k.clone());
+    ensure!(matching.next().is_none(), CONFLICT);
     let key = legacy.as_deref().unwrap_or(id);
     let old = &state[PROJECTS][key];
     ensure!(
@@ -52,7 +81,7 @@ fn change(state: &mut Value, host: &str, kind: &str, id: &str, input: &Value) ->
             } else {
                 let base = &input["base"];
                 ensure!(
-                    old["name"] == base["name"] && old["rootPaths"] == paths(base)?,
+                    old["name"] == base["name"] && same_roots(&old["rootPaths"], &paths(base)?),
                     CONFLICT
                 );
             }
@@ -323,6 +352,23 @@ impl LocalHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compare_roots_preserves_order_and_rejects_ambiguous_aliases() {
+        let mut state = json!({PROJECTS:{"old":{"id":"old","name":"A","rootPaths":[r"C:\a",r"\\host\share\b"]}},ALIASES:{"local":{"old":"p"}}});
+        let input = json!({"base":{"name":"A","roots":[{"path":r"\\?\C:\a"},{"path":r"\\?\UNC\host\share\b"}]}});
+        let mut changed = input.clone();
+        changed["base"]["roots"].as_array_mut().unwrap().reverse();
+        assert!(change(&mut state, "local", "delete", "p", &changed).is_err());
+        state[ALIASES]["local"]["other"] = json!("p");
+        assert!(change(&mut state, "local", "delete", "p", &input).is_err());
+        state[ALIASES]["local"]
+            .as_object_mut()
+            .unwrap()
+            .remove("other");
+        change(&mut state, "local", "delete", "p", &input).unwrap();
+        assert!(state[PROJECTS]["old"].is_null());
+    }
+
     #[test]
     fn delayed_changes_preserve_other_records_and_never_overwrite_conflicts() -> Result<()> {
         let tmp = tempfile::tempdir()?;

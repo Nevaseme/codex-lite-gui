@@ -1076,6 +1076,10 @@ impl LocalHost {
     }
 
     fn update_global_state(&self, update: impl FnOnce(&mut Value) -> Result<bool>) -> Result<()> {
+        self.update_sidebar_state(false, update)
+    }
+
+    fn update_sidebar_state(&self, refresh_pins: bool, update: impl FnOnce(&mut Value) -> Result<bool>) -> Result<()> {
         fs::create_dir_all(&self.home)?;
         // ponytail: native-writer lock only; coordinate with the original app for cross-app isolation.
         let lock = fs::OpenOptions::new()
@@ -1095,7 +1099,12 @@ impl LocalHost {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
                 Err(e) => return Err(e.into()),
             };
-            let before = self.read_global_state()?;
+            let mut before = self.read_global_state()?;
+            if refresh_pins {
+                // Compare and mutate the same translated IDs as the visible sidebar.
+                // Do this under the Lite lock, without copying projects into the overlay.
+                before["pinned-project-ids"] = self.project_view()?["pinned-project-ids"].take();
+            }
             let mut state = before.clone();
             if update(&mut state)? {
                 for (k, v) in state.as_object().context("invalid sidebar state")? {
@@ -1921,7 +1930,7 @@ impl Host for LocalHost {
     }
 
     fn review_repositories(&self, thread: &str, cwd: &str) -> Result<Vec<ReviewRepository>> {
-        diff_repositories::discover(&self.home, thread, cwd)
+        diff_repositories::discover(self, thread, cwd)
     }
 
     fn finish_automation_run(&self, thread_id: &str, turn: &Value) -> Result<Option<bool>> {
@@ -2167,7 +2176,7 @@ impl Host for LocalHost {
     }
 
     fn set_project_pinned(&self, id: &str, pinned: bool) -> Result<()> {
-        self.update_global_state(|state| {
+        self.update_sidebar_state(true, |state| {
             let mut ids: Vec<Value> = state["pinned-project-ids"]
                 .as_array()
                 .cloned()

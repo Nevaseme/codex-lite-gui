@@ -784,7 +784,7 @@ for line in sys.stdin:
         print(json.dumps({"method":"process/exited","params":{"processHandle":message["params"]["processHandle"],"exitCode":1,"stdout":"","stderr":" ".join(message["params"]["command"]),"stdoutCapReached":False,"stderrCapReached":False}}), flush=True)
 "#;
         let home = tempfile::tempdir()?;
-        let mut command = std::process::Command::new("python3");
+        let mut command = std::process::Command::new(if cfg!(windows) { "python.exe" } else { "python3" });
         command.args(["-u", "-c", SERVER]);
         let (bridge, _) = bridge::Bridge::spawn(command)?;
         let bridge = std::sync::Arc::new(bridge);

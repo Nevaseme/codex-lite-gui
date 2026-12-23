@@ -436,6 +436,8 @@ mod tests {
         let root = temp.path().join("repo");
         fs::create_dir(&root)?;
         checked(run(&root, &["init", "-b", "main"])?)?;
+        checked(run(&root, &["config", "--local", "core.autocrlf", "false"])?)?;
+        checked(run(&root, &["config", "--local", "core.eol", "lf"])?)?;
         checked(run(&root, &["config", "user.name", "Test"])?)?;
         checked(run(&root, &["config", "user.email", "test@example.com"])?)?;
         fs::write(root.join("file"), "original\n")?;

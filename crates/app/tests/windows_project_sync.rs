@@ -97,6 +97,7 @@ fn desktop_aliases_deletions_order_and_conflicts() -> anyhow::Result<()> {
             "thread-project-assignments",
             json!({"t":{"projectKind":"local","projectId":"old"}}),
         ),
+        ("pinned-project-ids", json!(["old"])),
     ] {
         desktop.execute(
             "INSERT INTO settings VALUES('global',?1,?2)",
@@ -115,6 +116,27 @@ fn desktop_aliases_deletions_order_and_conflicts() -> anyhow::Result<()> {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].roots.len(), 2);
     assert_eq!(index.owner("t", "C:/two"), Some("p1"));
+    assert!(rows[0].pinned);
+    // Desktop stored an alias. Lite unpins by server ID and must keep other pins.
+    host.set_project_pinned("p2", true)?;
+    assert!(host.sidebar_projects()?.0.iter().all(|p| p.pinned));
+    host.set_project_pinned("p1", false)?;
+    let reopened = LocalHost::new(home).sidebar_projects()?.0;
+    assert_eq!(reopened.len(), 2);
+    assert_eq!(reopened[0].id.as_ref(), "p2");
+    assert!(reopened[0].pinned);
+    assert_eq!(reopened[1].id.as_ref(), "p1");
+    assert!(!reopened[1].pinned);
+    host.set_project_pinned("p2", false)?;
+    assert!(host.sidebar_projects()?.0.iter().all(|p| !p.pinned));
+    assert_eq!(
+        desktop.query_row(
+            "SELECT value FROM settings WHERE key='pinned-project-ids'",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        r#"["old"]"#
+    );
     settings.write("lite-project-order-sync", json!(false))?;
     host.arrange_project("p2", false, Some("p1"))?;
     assert_eq!(host.sidebar_projects()?.0[0].id.as_ref(), "p2");
@@ -233,21 +255,48 @@ fn dual_app_servers_on_an_isolated_profile() -> anyhow::Result<()> {
 #[test]
 #[ignore = "Read-only smoke test of an explicitly named home"]
 fn live_read_only_projection() -> anyhow::Result<()> {
-    let host = LocalHost::new(std::env::var("LITE_READ_HOME")?);
+    let home = std::path::PathBuf::from(
+        std::env::var_os("LITE_READ_HOME").expect("explicit read-only profile"),
+    );
+    let host = LocalHost::new(&home);
+    // Validate the actual local catalog, including entries absent from a tool's
+    // filtered list. Never print a user's project names, paths, or thread IDs.
+    let db = Connection::open_with_flags(
+        home.join("state_5.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut query = db.prepare("SELECT id FROM projects p WHERE id NOT LIKE 'g-p-%' AND NOT EXISTS
+        (SELECT 1 FROM project_roots r WHERE r.project_id=p.id AND instr(replace(r.path,char(92),'/'),'/.chatgpt-projects/')>0)")?;
+    let expected = query
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
     let mut times = Vec::new();
     for _ in 0..10 {
         let start = std::time::Instant::now();
         let (rows, paused, links) = host.sidebar_projects()?;
         times.push(start.elapsed().as_micros());
         if times.len() == 1 {
+            let mut ids = std::collections::HashSet::<&str>::new();
+            for id in rows
+                .iter()
+                .map(|p| p.id.as_ref())
+                .chain(paused.iter().map(|p| p.id.as_ref()))
+            {
+                assert!(ids.insert(id), "duplicate local project");
+            }
+            let present = expected
+                .iter()
+                .filter(|id| ids.contains(id.as_str()))
+                .count();
             println!(
-                "rows={} paused={} assignments={} test={} stale={}",
+                "rows={} paused={} assignments={} indexed={}/{}",
                 rows.len(),
                 paused.len(),
                 links.assignments.len(),
-                rows.iter().any(|p| p.label.as_ref() == "Lite同期テスト"),
-                rows.iter().any(|p| p.label.as_ref() == "New project")
+                present,
+                expected.len()
             );
+            assert_eq!(present, expected.len(), "missing local projects");
         }
     }
     times.sort();
@@ -335,5 +384,53 @@ fn older_or_changed_cli_index_keeps_the_desktop_visible() -> anyhow::Result<()> 
     assert_eq!(rows[0].label.as_ref(), "Desktop");
     assert_eq!(rows[0].root.as_deref(), tmp.path().to_str());
     assert!(!rows[0].missing);
+    Ok(())
+}
+
+#[test]
+fn review_follows_live_multi_root_assignments_and_explicitly_unassigned_threads()
+-> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let roots = [home.join("first"), home.join("second"), home.join("cwd")];
+    for repo in &roots {
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(repo)
+                .status()?
+                .success()
+        );
+    }
+    let desktop = Connection::open(home.join(".codex-global-state.sqlite"))?;
+    desktop.execute_batch("CREATE TABLE settings(scope TEXT,key TEXT,value TEXT)")?;
+    for (key, value) in [
+        (
+            "local-projects",
+            json!({"a":{"id":"a","name":"A","rootPaths":roots,"createdAt":0,"updatedAt":1}}),
+        ),
+        (
+            "thread-project-assignments",
+            json!({"moved":{"projectKind":"local","projectId":"a"},"cloud":{"projectKind":"other","projectId":"other"}}),
+        ),
+        ("projectless-thread-ids", json!(["unassigned"])),
+    ] {
+        desktop.execute(
+            "INSERT INTO settings VALUES('global',?1,?2)",
+            [key, &value.to_string()],
+        )?;
+    }
+    let host = LocalHost::new(home);
+    let cwd = roots[2].to_string_lossy();
+    assert_eq!(host.review_repositories("moved", &cwd)?.len(), 3);
+    assert_eq!(host.review_repositories("inferred", &cwd)?.len(), 3);
+    for thread in ["cloud", "unassigned"] {
+        let choices = host.review_repositories(thread, &cwd)?;
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            std::path::Path::new(&choices[0].root),
+            roots[2].canonicalize()?
+        );
+    }
     Ok(())
 }

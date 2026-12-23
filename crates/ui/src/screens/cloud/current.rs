@@ -94,6 +94,8 @@ pub(super) struct Current {
     pub deleting: Option<String>,
     pub vault: bool,
     pub vault_entries: Vec<Value>,
+    #[cfg(test)]
+    pub dialog_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     artwork: ArtworkCache,
 }
 
@@ -612,7 +614,15 @@ impl CloudPage {
             cx,
             |this, _, cx| this.dismiss_modal(cx),
         );
-        div()
+        let overlay = div();
+        // GPUI strips debug selectors in optimized builds. Measure the actual
+        // child layout in tests without enabling per-frame tracing in Lite.
+        #[cfg(test)]
+        let overlay = {
+            let bounds = self.current.dialog_bounds.clone();
+            overlay.on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
+        };
+        overlay
             .absolute()
             .inset_0()
             .flex()
