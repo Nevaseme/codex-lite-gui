@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","MoveChat","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","MoveChat","Rapid","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -371,6 +371,37 @@ try{
     }
     if ($Navigation) {
         switch ($Navigation) {
+            Rapid {
+                # Both gestures must reach the GUI before we allow the first write to commit.
+                $null=Get-TestRect '^プロジェクトを更新$'
+                $lock=[IO.File]::Open("$env:CODEX_HOME/.codex-lite-state.lock",'OpenOrCreate','ReadWrite','ReadWrite')
+                try{
+                    $lock.Lock(0,1)
+                    Move-TestProject '^QA-Alpha$' '^QA-Beta$'
+                    Move-TestProject '^QA-Gamma$' '^QA-Alpha$'
+                    if(Test-Path -LiteralPath $overlay){throw 'A gesture escaped the profile lock'}
+                }finally{$lock.Dispose()}
+                Confirm-Layout 'Beta,Gamma,Alpha' ''
+                Invoke-TestClick '^QA-Gamma$' -Right
+                Invoke-TestClick '^下へ移動$'
+                Confirm-Layout 'Beta,Alpha,Gamma' ''
+                Invoke-TestClick '^QA-Alpha$' -Right
+                Invoke-TestClick '^上へ移動$'
+                Confirm-Layout 'Alpha,Beta,Gamma' ''
+                # A separate edit on the disposable profile must be visible on refresh.
+                $new=Get-Content -LiteralPath $overlay -Raw|ConvertFrom-Json -AsHashtable
+                $new['lite-paused-project-ids']=@('Beta')
+                $new|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $overlay -Encoding utf8NoBOM
+                Invoke-TestClick '^プロジェクトを更新$'
+                Confirm-Layout 'Alpha,Beta,Gamma' 'Beta'
+                Close-LayoutWindow
+                $cycle=2
+                Open-LayoutWindow
+                Confirm-Layout 'Alpha,Beta,Gamma' 'Beta'
+                if((Get-Content "$root/methods.log" -Raw) -match 'turn/start|thread/resume|project/delete|project/move|thread/archive'){throw 'Unexpected server request'}
+                Write-Host 'Verified queued gestures, both menu directions, refresh and restart'
+                return
+            }
             MoveChat {
                 $null=Get-TestRect '^QA-MoveChat$'
                 $rows=@(Get-TestElements|Where-Object {$_.Current.Name -match '^QA-(Alpha|Beta|Gamma)$'})
@@ -381,12 +412,39 @@ try{
                 Start-Sleep -Seconds 3
                 python -B -X utf8 "$PSScriptRoot/project_moves.py" check
                 if($LASTEXITCODE){throw 'Drop did not persist'}
+                $batch=Get-Content -LiteralPath "$env:CODEX_HOME/.codex-lite-project-queue.json" -Raw|ConvertFrom-Json -AsHashtable
+                if($batch.Count){
+                    $null=Get-TestRect '^プロジェクトを更新（保留中）$'
+                    Invoke-TestClick '^プロジェクトを更新（保留中）$'
+                    $null=Get-TestRect '^プロジェクトを更新（保留中）$'
+                    Write-Host 'Pending change remains visible after explicit refresh'
+                }
                 Close-LayoutWindow
                 $cycle=2
                 Open-LayoutWindow
                 $after=Get-TestRect '^QA-MoveChat$'
                 if($after.Y -le (Get-TestRect '^QA-Beta$').Y -or $after.Y -ge (Get-TestRect '^QA-Gamma$').Y){throw 'Wrong membership after restart'}
                 Write-Host 'Verified chat drag to Beta and restart'
+                if($batch.Count){
+                    $null=Get-TestRect '^プロジェクトを更新（保留中）$'
+                    Close-LayoutWindow
+                    # Disable only the disposable profile. The pending assignment
+                    # must survive a restart without being applied or dropped.
+                    $path="$env:CODEX_HOME/.codex-lite-project-queue.json"
+                    $digest=(Get-FileHash -LiteralPath $path).Hash
+                    $prefs="$d/host-settings.json"
+                    $opts=Get-Content -LiteralPath $prefs -Raw|ConvertFrom-Json -AsHashtable
+                    $opts['lite-project-desktop-sync']=$false
+                    $opts|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $prefs -Encoding utf8NoBOM
+                    $cycle=3
+                    Open-LayoutWindow
+                    Invoke-TestClick '^プロジェクトを更新（停止中）$'
+                    $null=Get-TestRect '^プロジェクトを更新（停止中）$'
+                    if((Get-FileHash -LiteralPath $path).Hash -ne $digest){throw 'Paused batch changed'}
+                    python -B -X utf8 "$PSScriptRoot/project_moves.py" check
+                    if($LASTEXITCODE){throw 'Disabled sync lost the assignment'}
+                    Write-Host 'Disabled sync preserved the exact pending batch'
+                }
                 return
             }
             SignedOut {

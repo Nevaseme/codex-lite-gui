@@ -662,6 +662,9 @@ pub struct Root {
     last_agent_messages: HashMap<String, (String, String)>,
     _inbox_poll: Task<()>,
     project_load: Option<Task<()>>,
+    project_writes: project_actions::ProjectWrites,
+    project_retry: Option<Task<()>>,
+    project_notice: Option<String>,
     /// The sidebar `Cloud` group's `/wham/tasks/list` read; a newer read or a new host drops it.
     cloud_load: Option<Task<()>>,
     destination_load: Option<Task<()>>,
@@ -1298,6 +1301,9 @@ impl Root {
             automation_runs: Vec::new(),
             running_automations: HashSet::new(),
             project_load: None,
+            project_writes: Default::default(),
+            project_retry: None,
+            project_notice: None,
             cloud_load: None,
             destination_load: None,
             #[cfg(windows)]
@@ -1930,6 +1936,8 @@ impl Root {
         self.automation_editor = None;
         self.new_project = None;
         self.project_load = None;
+        self.project_retry = None;
+        self.project_notice = None;
         self.cloud_load = None;
         self.sidebar
             .update(cx, |s, cx| s.set_cloud_tasks(Vec::new(), cx));
@@ -2037,16 +2045,40 @@ impl Root {
 
     /// Refresh local project changes on activation without waking the CLI or cloud tasks.
     fn refresh_local_projects(&mut self, cx: &mut Context<Self>) {
-        if !cfg!(windows) || self.host_id != "local" || matches!(self.sidebar.read(cx).projects_state, ListState::Loading) { return; }
+        self.refresh_project_view(false, cx);
+    }
+
+    fn refresh_project_view(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if !cfg!(windows) || self.host_id != "local" { return; }
+        if self.project_writes.running || matches!(self.sidebar.read(cx).projects_state, ListState::Loading) {
+            if manual { self.toast(Toast::info("プロジェクトを更新中です"), cx); }
+            return;
+        }
         let host = self.host.clone();
+        let origin = host.clone();
         let read = cx.background_spawn(async move { host.sidebar_projects() });
         self.project_load = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             this.update(cx, |this, cx| {
-                if this.host_id != "local" {return}
+                if this.host_id != "local" || !Arc::ptr_eq(&origin, &this.host) { return; }
                 match result {
-                    Ok(rows) => this.set_projects(rows, cx),
-                    Err(error) => eprintln!("codex-gpui: project refresh: {error:#}"),
+                    Ok(rows) => {
+                        if manual {
+                            this.project_notice = None;
+                            if rows.2.sync_notice.is_none() {
+                                this.toast(Toast::success("プロジェクトを更新しました")
+                                    .description(format!("表示中 {}件、休止中 {}件", rows.0.len(), rows.1.len())), cx);
+                            }
+                        }
+                        this.set_projects(rows, cx);
+                    }
+                    Err(error) => {
+                        eprintln!("codex-gpui: project refresh: {error:#}");
+                        if manual {
+                            this.toast(Toast::danger("プロジェクトを更新できませんでした")
+                                .description(format!("{error:#}")), cx);
+                        }
+                    }
                 }
             }).ok();
         }));
@@ -2281,9 +2313,7 @@ impl Root {
         (projects, paused, membership): host::SidebarProjects,
         cx: &mut Context<Self>,
     ) {
-        if let Some(note) = membership.sync_notice.as_ref() {
-            self.toast(Toast::info(note.clone()),cx);
-        }
+        self.update_project_sync(&membership, cx);
         hotkey::projects(self, &projects, cx);
         let choices = projects
             .iter()
@@ -5250,6 +5280,8 @@ impl Root {
                         this.threads_loaded = false;
                         this.automation_load = None;
                         this.project_load = None;
+                        this.project_retry = None;
+                        this.project_notice = None;
                         this.cloud_load = None;
                         this.sidebar
                             .update(cx, |s, cx| s.set_cloud_tasks(Vec::new(), cx));
@@ -10886,6 +10918,9 @@ impl Render for Root {
             }))
             .on_action(cx.listener(|this, _: &RetryThreads, _, cx| this.refresh_threads(cx)))
             .on_action(cx.listener(|this, _: &RetryActivity, _, cx| this.load_activity_threads(cx)))
+            .on_action(cx.listener(|this, _: &ui::screens::sidebar::RefreshLocalProjects, _, cx| {
+                this.refresh_project_view(true, cx);
+            }))
             .on_action(cx.listener(|this, _: &RetryProjects, _, cx| {
                 if this.sidebar.read(cx).projects_state != ListState::Loading {
                     this.load_projects(cx);

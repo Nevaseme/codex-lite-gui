@@ -1863,10 +1863,12 @@ impl Host for LocalHost {
         if !cfg!(windows) {
             return self.projects().map(|rows| (rows, Vec::new(), Default::default()));
         }
+        #[cfg(windows)]
+        let sync = self.reconcile_desktop();
         let mut state = self.project_view()?;
         let mut membership = project_sync::membership(&state);
         #[cfg(windows)]
-        { membership.sync_notice = self.reconcile_desktop(); }
+        { (membership.sync_state, membership.sync_notice) = sync; }
         let paused = project_layout::split(&mut state).into_iter()
             .map(|(id, name, root)| PausedProject {
                 id: id.into(), label: name.into(), root: root.map(Into::into),

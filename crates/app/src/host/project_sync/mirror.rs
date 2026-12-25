@@ -4,8 +4,10 @@
 use super::*;
 use rusqlite::TransactionBehavior;
 use std::os::windows::fs::OpenOptionsExt;
+use ui::screens::sidebar::projects::ProjectSync;
 
 const QUEUE: &str = ".codex-lite-project-queue.json";
+const WAIT: &str = "公式版への反映を保留中です。公式版を完全終了すると自動で再試行します。";
 const DB: &str = ".codex-global-state.sqlite";
 const KEYS: &[&str] = &[PROJECTS, ALIASES, ORDER, LINKS, UNASSIGNED];
 const CONFLICT: &str = "公式版の登録内容が変わったため反映を保留しました";
@@ -255,6 +257,31 @@ fn merged(current: &Value, plan: &Value) -> Result<Value> {
             bail!(CONFLICT)
         }
     }
+    // A project and its chat links are stored under different keys. A
+    // concurrent edit to the other key must not leave a dangling assignment.
+    let links = &plan[LINKS];
+    for (thread, row) in out[LINKS].as_object().into_iter().flatten() {
+        if row["projectKind"] != "local" {
+            continue;
+        }
+        let Some(id) = row["projectId"].as_str() else {
+            continue;
+        };
+        let deleted =
+            plan[PROJECTS]["before"][id].is_object() && plan[PROJECTS]["after"][id].is_null();
+        let assigned =
+            links["after"][thread].is_object() && links["before"][thread] != links["after"][thread];
+        ensure!(!deleted, CONFLICT);
+        if assigned {
+            ensure!(out[PROJECTS][id]["id"] == id, CONFLICT);
+            ensure!(
+                !out[UNASSIGNED]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v == thread)),
+                CONFLICT
+            );
+        }
+    }
     Ok(out)
 }
 
@@ -268,15 +295,18 @@ fn apply(home: &Path, running: impl Fn() -> bool) -> Result<Option<&'static str>
         return Ok(None);
     }
     let path = home.join(DB);
-    let wait = Some("公式版の一覧への反映を保留中です。公式版を完全終了し、Lite に戻ってください");
-    if running()
-        || fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .is_err()
-    {
+    let wait = Some(WAIT);
+    if running() {
         return Ok(wait);
+    }
+    // Only sharing and lock violations are transient. A missing database or
+    // denied access needs a visible explanation, not an endless retry loop.
+    match fs::OpenOptions::new().read(true).share_mode(0).open(&path) {
+        Ok(file) => drop(file),
+        Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => return Ok(wait),
+        Err(error) => {
+            return Err(error).context("公式版のプロジェクト保存先を開けませんでした");
+        }
     }
     let mut db = Connection::open_with_flags(
         &path,
@@ -321,9 +351,11 @@ fn apply(home: &Path, running: impl Fn() -> bool) -> Result<Option<&'static str>
         tx.commit()?;
     }
     save(&home.join(QUEUE), &json!({}))?;
-    Ok(Some(
-        "バックアップを保存し、公式版のプロジェクト一覧に反映しました",
-    ))
+    Ok(Some(if current == next {
+        "公式版のプロジェクト一覧にすでに反映されています"
+    } else {
+        "バックアップを保存し、公式版のプロジェクト一覧に反映しました"
+    }))
 }
 
 impl LocalHost {
@@ -339,13 +371,25 @@ impl LocalHost {
         }
         Ok(())
     }
-    pub(in crate::host) fn reconcile_desktop(&self) -> Option<String> {
+    pub(in crate::host) fn reconcile_desktop(&self) -> (ProjectSync, Option<String>) {
         if !self.mirror_enabled() {
-            return None;
+            return match fs::metadata(self.home.join(QUEUE)) {
+                Ok(m) if m.len() > 2 => (
+                    ProjectSync::Disabled,
+                    Some("公式版への未反映の変更があります。設定で反映を停止しています。".into()),
+                ),
+                _ => (ProjectSync::Idle, None),
+            };
         }
-        match apply(&self.home, crate::resources::desktop_running) {
-            Ok(status) => status.map(str::to_owned),
-            Err(e) => Some(format!("公式版の一覧への反映を保留しました。{e}")),
+        match apply(&self.home, || {
+            !self.mirror_enabled() || crate::resources::desktop_running()
+        }) {
+            Ok(Some(WAIT)) => (ProjectSync::Waiting, Some(WAIT.into())),
+            Ok(status) => (ProjectSync::Idle, status.map(str::to_owned)),
+            Err(e) => (
+                ProjectSync::Blocked,
+                Some(format!("公式版への反映を保留しました。{e}")),
+            ),
         }
     }
 }
@@ -367,6 +411,35 @@ mod tests {
             .remove("other");
         change(&mut state, "local", "delete", "p", &input).unwrap();
         assert!(state[PROJECTS]["old"].is_null());
+    }
+
+    #[test]
+    fn a_new_link_or_deleted_destination_blocks_the_entire_batch() {
+        let old = json!({"a":{"id":"a","name":"A"}});
+        let link = json!({"t":{"projectKind":"local","projectId":"a"}});
+        let delete = json!({PROJECTS:{"before":old,"after":{}}});
+        let assign = json!({LINKS:{"before":{},"after":link}});
+        let current = json!({PROJECTS:old,LINKS:link});
+        assert!(merged(&current, &delete).is_err());
+        assert!(merged(&json!({PROJECTS:{},LINKS:{}}), &assign).is_err());
+        assert!(merged(&json!({PROJECTS:old,LINKS:{},UNASSIGNED:["t"]}), &assign).is_err());
+        assert_eq!(
+            merged(&json!({PROJECTS:old,LINKS:{}}), &assign).unwrap()[LINKS],
+            link
+        );
+    }
+
+    #[test]
+    fn missing_database_keeps_the_batch_without_creating_a_registry() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let plan = json!({ORDER:{"before":["a","b"],"after":["b","a"]}});
+        save(&home.join(QUEUE), &plan)?;
+        assert_eq!(apply(home, || true)?, Some(WAIT));
+        assert!(apply(home, || false).is_err());
+        assert_eq!(read_queue(home)?, plan);
+        assert!(!home.join(DB).exists());
+        Ok(())
     }
 
     #[test]
@@ -399,8 +472,26 @@ mod tests {
         assert!(apply(home, || true)?.unwrap().contains("保留"));
         assert!(apply(home, || false)?.unwrap().contains("保留"));
         assert!(snapshot(&db)?[PROJECTS]["b"].is_null());
+        let pending = read_queue(home)?;
         drop(db);
+        // The desktop can restart after the lock probe. Do not commit a
+        // half-finished edit or remove the retry batch.
+        let checks = std::cell::Cell::new(0);
+        assert_eq!(
+            apply(home, || {
+                checks.set(checks.get() + 1);
+                checks.get() == 2
+            })?,
+            Some(WAIT)
+        );
+        assert_eq!(read_queue(home)?, pending);
+        assert!(snapshot(&Connection::open(&path)?)?[PROJECTS]["b"].is_null());
         assert!(apply(home, || false)?.unwrap().contains("保存"));
+        assert!(apply(home, || false)?.is_none());
+        // Simulate exit after SQLite commit but before clearing the queue.
+        save(&home.join(QUEUE), &pending)?;
+        assert!(apply(home, || false)?.unwrap().contains("すでに"));
+        assert_eq!(read_queue(home)?, json!({}));
         let db = Connection::open(&path)?;
         let state = snapshot(&db)?;
         assert_eq!(state[ORDER], json!(["legacy", "b"]));

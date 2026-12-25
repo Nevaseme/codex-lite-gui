@@ -85,6 +85,15 @@ public sealed class PassiveTestWindow : System.Windows.Forms.Form {
         $inputBox.Text=$data.query;$check.Checked=$data.check;$radio.Checked=$data.choice
         $result.Text=if($inputBox.Text -ceq 'LiteFill' -and $check.Checked -and $radio.Checked){'Verified'}else{'WrongValues'}
     })
+    # A delayed UI reaction must be observed without a second invocation.
+    $delayed=New-Object System.Windows.Forms.Button
+    $delayed.Text='Delayed';$delayed.Left=350;$delayed.Top=208;$delayed.Width=140
+    $script:delayedClicks=0
+    $response=New-Object System.Windows.Forms.Timer
+    $response.Interval=180
+    $response.Add_Tick({$response.Stop(); $delayed.Text="ResultReady$script:delayedClicks"})
+    $delayed.Add_Click({$script:delayedClicks++;$response.Start()})
+    $form.Controls.Add($delayed)
     $status=New-Object System.Windows.Forms.StatusStrip
     $status.AccessibleName='FixtureStatus';$form.Controls.Add($status)
     Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class TesterVisible{[DllImport("user32.dll")]public static extern bool ShowWindowAsync(IntPtr h,int m);}'

@@ -263,7 +263,7 @@ pub enum ListState {
     Failed,
 }
 
-gpui::actions!(sidebar, [RetryThreads, RetryProjects, RetryActivity]);
+gpui::actions!(sidebar, [RetryThreads, RetryProjects, RetryActivity, RefreshLocalProjects]);
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1756,6 +1756,9 @@ impl Render for HomeSidebar {
                             )
                             .when(i >= self.collapsed.len(), |d| {
                                 d.child(self.section_actions(i - self.collapsed.len(), window, cx))
+                            })
+                            .when(i == 0 && self.local_projects, |d| {
+                                d.child(self.refresh_projects_button(window, cx))
                             })
                             .when(i == 1, |d| {
                                 d.child(self.chat_options_button(key.clone(), window, cx))

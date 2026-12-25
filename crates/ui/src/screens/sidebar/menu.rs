@@ -374,9 +374,13 @@ const fn project_items(pin: Item) -> [Item; 8] {
 const PROJECT_ITEMS: [Item; 8] = project_items(PIN_PROJECT);
 const PINNED_PROJECT_ITEMS: [Item; 8] = project_items(UNPIN_PROJECT);
 
-const fn local_project_items(pin: Item) -> [Item; 9] {
+const fn local_project_items(pin: Item) -> [Item; 10] {
     let [pin, edit, up, sep, read, archive, sep2, remove] = project_items(pin);
     [pin, edit, up, Item {
+        id: "move-project-down",
+        label: "Move down",
+        ..SECTION_ITEMS[0]
+    }, Item {
         id: "pause-project",
         label: "Pause project",
         icon: Some(include_bytes!("../../../../../assets/icons/folder.svg")),
@@ -384,8 +388,8 @@ const fn local_project_items(pin: Item) -> [Item; 9] {
         submenu: &[],
     }, sep, read, archive, sep2, remove]
 }
-const LOCAL_ITEMS: [Item; 9] = local_project_items(PIN_PROJECT);
-const LOCAL_PINNED_ITEMS: [Item; 9] = local_project_items(UNPIN_PROJECT);
+const LOCAL_ITEMS: [Item; 10] = local_project_items(PIN_PROJECT);
+const LOCAL_PINNED_ITEMS: [Item; 10] = local_project_items(UNPIN_PROJECT);
 
 impl HomeSidebar {
     pub(super) fn section_menu_open(&self, id: &str) -> bool {
@@ -414,7 +418,17 @@ impl HomeSidebar {
         }
     }
 
+    fn move_neighbor(&self, project: &str, down: bool) -> Option<&Project> {
+        let index = self.projects.iter().position(|p| p.id.as_ref() == project)?;
+        let target = self.projects.get(if down { index + 1 } else { index.checked_sub(1)? })?;
+        (target.pinned == self.projects[index].pinned).then_some(target)
+    }
+
     fn item_enabled(&self, id: &str) -> bool {
+        if self.local_projects && matches!(id, "move-project-up" | "move-project-down") {
+            return self.menu.as_ref().and_then(|m| m.project.as_deref())
+                .and_then(|p| self.move_neighbor(p, id == "move-project-down")).is_some();
+        }
         let Some(section) = self.menu.as_ref().and_then(|m| m.section.as_deref()) else {
             return true;
         };
@@ -703,10 +717,9 @@ impl HomeSidebar {
                 "pin-project" => ProjectCommand::Pin(true),
                 "unpin-project" => ProjectCommand::Pin(false),
                 "pause-project" => ProjectCommand::Arrange { paused: true, target: None },
-                "move-project-up" if self.local_projects => {
-                    let Some(index) = self.projects.iter().position(|p| p.id.as_ref() == project) else { return; };
-                    if index == 0 { return; }
-                    ProjectCommand::Arrange { paused: false, target: Some(self.projects[index - 1].id.to_string()) }
+                "move-project-up" | "move-project-down" if self.local_projects => {
+                    let Some(row) = self.move_neighbor(&project, id == "move-project-down") else { return; };
+                    ProjectCommand::Arrange { paused: false, target: Some(row.id.to_string()) }
                 }
                 "mark-project-threads-read" => ProjectCommand::MarkRead,
                 "archive-project-threads" => ProjectCommand::Archive,

@@ -121,6 +121,11 @@ fn main() {
         assert!(filled.contains("InputOK") && !filled.contains("LiteFill"));
         println!("PASS replaced labelled field, did not echo value");
     }
+    let delayed = inspect(&row).unwrap();
+    let (change, observed) = act(&delayed, index(&delayed, "Delayed"), &Operation::ActAndCheck, None).unwrap();
+    assert!(change.contains("ResultReady1"), "late result missing: {change}");
+    assert!(observed.unwrap().report(None).contains("ResultReady1"));
+    println!("PASS delayed change returned after a single invocation");
     let start = inspect(&row).unwrap();
     let list = index(&start, "FixtureList");
     assert!(act(&start, n, &Operation::ScrollDown, None).is_err());

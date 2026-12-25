@@ -147,6 +147,47 @@ impl HomeSidebar {
         self.paused_projects = rows;
     }
 
+    pub(super) fn refresh_projects_button(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status = match self.membership.sync_state {
+            ProjectSync::Idle => "",
+            ProjectSync::Waiting => "保留中",
+            ProjectSync::Blocked => "要確認",
+            ProjectSync::Disabled => "停止中",
+        };
+        let hint = if status.is_empty() {
+            "プロジェクトと会話の所属を更新".to_string()
+        } else {
+            self.membership.sync_notice.clone().unwrap_or_default()
+        };
+        let control = focus::handle("refresh-local-projects", -1, window, cx);
+        let color = if status.is_empty() { cx.theme().text_tertiary } else { cx.theme().info_solid };
+        let button = focus::ring(
+            div()
+                .id("refresh-local-projects")
+                .role(gpui::Role::Button)
+                .aria_label(if status.is_empty() {
+                    "プロジェクトを更新".to_owned()
+                } else {
+                    format!("プロジェクトを更新（{status}）")
+                })
+                .h(px(24.)).px(px(5.)).rounded(px(7.))
+                .cursor_pointer().flex().items_center().gap(px(4.))
+                .hover(|s| s.bg(cx.theme().ghost_hover))
+                .when(!status.is_empty(), |d| d.child(text(status, 11., 16., 450., color)))
+                .child(icon("diff-refresh", 14., color)),
+            &control, px(7.), px(0.), cx,
+        ).on_click(|_, window, cx| {
+            cx.stop_propagation();
+            window.dispatch_action(Box::new(RefreshLocalProjects), cx)
+        });
+        div().absolute().right(px(3.)).top(px(3.))
+            .child(tooltip(button, hint, None, Side::Top)).into_any_element()
+    }
+
     pub(super) fn paused_group(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.local_projects || (self.paused_projects.is_empty() && !cx.has_active_drag()) {
             return None;
@@ -243,10 +284,22 @@ impl HomeSidebar {
     }
 }
 
+/// A pending change can be retried when the desktop closes. A conflict needs
+/// the user to review the two versions before another attempt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProjectSync {
+    #[default]
+    Idle,
+    Waiting,
+    Blocked,
+    Disabled,
+}
+
 /// Resolve once when the project or thread snapshot changes, never per rendered row.
 /// An explicit None means intentionally unassigned, including a non-local project.
 #[derive(Default)]
 pub struct Membership {
+    pub sync_state: ProjectSync,
     pub sync_notice: Option<String>,
     pub assignments: HashMap<String, Option<String>>,
     roots: Vec<(String, SharedString)>,

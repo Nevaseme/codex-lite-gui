@@ -416,7 +416,7 @@ pub(crate) fn act(
         return Ok(("Sent once. Verify via changes.".into(), None));
     }
     // Never repeat an input if the window changed or a provider became unavailable.
-    let Ok(mut after) = inspect(before.window()) else {
+    let Ok(mut after) = observe_result(before, op) else {
         return Ok((
             "Sent once. Same-window check unavailable. Do not repeat.".into(),
             None,
@@ -424,5 +424,47 @@ pub(crate) fn act(
     };
     after.annotate(annotator, Some(before));
     let report = after.report(Some(before));
+    if after.partial == before.partial && after.rows == before.rows {
+        return Ok((
+            format!(
+                "Sent once. No visible change yet. Check via changes before further input.\n{report}"
+            ),
+            Some(after),
+        ));
+    }
     Ok((format!("Sent once.\n{report}"), Some(after)))
+}
+
+// One approved action, up to four read-only snapshots of that exact target.
+// Text values are private, so an unchanged edit is expected after a fill.
+// Stop on the first visible delta, partial tree, expiry or changed window.
+fn observe_result(before: &Scene, op: &Operation) -> Result<Scene> {
+    use std::time::{Duration, Instant};
+    let started = Instant::now();
+    let mut latest = inspect(before.window())?;
+    if matches!(
+        op,
+        Operation::ActAndCheck | Operation::ScrollUp | Operation::ScrollDown
+    ) {
+        for offset in [70, 225, 525] {
+            if before.partial
+                || latest.partial
+                || latest.rows != before.rows
+                || started.elapsed() >= Duration::from_millis(600)
+            {
+                break;
+            }
+            let delay = Duration::from_millis(offset).saturating_sub(started.elapsed());
+            if delay.is_zero() {
+                continue;
+            }
+            std::thread::sleep(delay);
+            if started.elapsed() >= Duration::from_millis(700) {
+                break;
+            }
+            before.fresh()?;
+            latest = inspect(before.window())?;
+        }
+    }
+    Ok(latest)
 }

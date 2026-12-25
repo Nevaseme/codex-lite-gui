@@ -76,6 +76,13 @@ pub(super) fn arrange(
         );
     }
 
+    if let Some(to) = target.filter(|_| !pause) {
+        let pinned = |key: &str| ids(&state["pinned-project-ids"]).any(|p| p == key);
+        ensure!(
+            pinned(id) == pinned(to),
+            "固定した項目は常に先頭に表示されます。同じグループ内で移動するか、先に固定を解除してください。"
+        );
+    }
     let mut order = None;
     if let Some(to) = target.filter(|_| !pause) {
         let ranks: HashMap<_, _> = ids(&state["project-order"])
@@ -167,6 +174,15 @@ mod tests {
         arrange(&mut s, "b", false, Some("c")).unwrap();
         assert_eq!(s["project-order"], json!(["a", "b", "c"]));
         assert_eq!(s[KEY], json!([]));
+    }
+
+    #[test]
+    fn cross_pin_drop_cannot_silently_change_hidden_order() {
+        for (from, to) in [("a", "b"), ("b", "a")] {
+            let mut s = fixture();
+            assert!(arrange(&mut s, from, false, Some(to)).is_err());
+            assert_eq!(s, fixture());
+        }
     }
 
     #[test]

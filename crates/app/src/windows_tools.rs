@@ -57,7 +57,7 @@ pub(super) fn tools() -> Value {
         ),
         (
             "act_and_check",
-            "Like act, plus one immediate same-window changes check in the same confirmation. Use the new state. Unchanged does not imply failure.",
+            "Act once, then briefly watch the same window for delayed changes. Use the new state. Never repeat an uncertain action.",
             &["state", "ref"],
         ),
         (
@@ -237,7 +237,11 @@ impl Action {
                     ));
                 }
                 if op.check_after() {
-                    d.push_str("\n実行直後に同じウィンドウの表示項目・位置・選択状態を1回読み取り、AIに送信します。");
+                    d.push_str(if matches!(op, Operation::FillAndCheck(_)) {
+                        "\n実行直後に同じウィンドウの表示項目・位置・選択状態を1回読み取り、AIに送信します。"
+                    } else {
+                        "\n操作は1回です。同じウィンドウの表示項目・位置・選択状態を最大4回読み取り、最初の変化か最後の結果だけをAIに送信します。"
+                    });
                 }
                 d
             }

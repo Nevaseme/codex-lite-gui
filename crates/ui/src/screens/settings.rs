@@ -1906,7 +1906,7 @@ impl SettingsPane {
                     #[cfg(windows)]
                     row(
                         "公式アプリの終了後にプロジェクトを反映",
-                        Some("オンの間に Lite で行った変更を記録し、公式アプリを完全終了して Lite に戻ったとき、バックアップ後に公式の一覧を更新します。競合した変更は保留します。"),
+                        Some("オンの間に行った変更を記録します。公式アプリの完全終了後、Lite が開いていればバックアップを作って自動反映します。競合時は「要確認」と表示し、上書きを止めます。"),
                         self.toggle("host.lite-project-desktop-sync", false, t, window, cx),
                     ),
                     #[cfg(not(windows))]

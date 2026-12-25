@@ -342,7 +342,14 @@ fn opt_in_keeps_a_live_registry_unchanged_and_batches_new_projects() -> anyhow::
     edited["name"] = json!("Edited");
     host.record_project_change("edit", "new", &json!({"base":new_project,"project":edited}))?;
     let (_, _, membership) = host.sidebar_projects()?;
+    use ui::screens::sidebar::projects::ProjectSync;
+    assert_eq!(membership.sync_state, ProjectSync::Waiting);
     assert!(membership.sync_notice.unwrap().contains("保留"));
+    let saved = fs::read(&queue)?;
+    settings.write("lite-project-desktop-sync", json!(false))?;
+    assert_eq!(host.sidebar_projects()?.2.sync_state, ProjectSync::Disabled);
+    assert_eq!(fs::read(&queue)?, saved);
+    settings.write("lite-project-desktop-sync", json!(true))?;
     let plan: serde_json::Value = serde_json::from_slice(&fs::read(&queue)?)?;
     assert_eq!(plan["project-order"]["after"], json!(["old", "new"]));
     assert_eq!(

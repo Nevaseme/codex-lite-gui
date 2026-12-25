@@ -55,6 +55,7 @@ fn translation(s: &str) -> Option<&'static str> {
         "Restore project" => "プロジェクトを戻す",
         "Restore" => "戻す",
         "Move up" => "上へ移動",
+        "Move down" => "下へ移動",
         "Archive chats" => "会話をアーカイブ",
         "Remove project" => "プロジェクトを一覧から削除",
         "Archived" => "アーカイブ済み",
