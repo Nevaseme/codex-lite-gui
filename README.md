@@ -2,11 +2,15 @@
 
 Windows 11 x64 向けの非公式クライアントです。Rust と GPUI で動作し、Codex と Gemini の会話を同じ画面で扱えます。
 
-## はじめに
+## インストール
 
-1. 使いたいサービスの CLI を用意してログインします。Codex は `codex`、Gemini は Antigravity CLI の `agy` を使います。
-2. `codex-session.exe` と同じフォルダーの `codex-lite-gui.exe` を開きます。
-3. 作業フォルダーと入力欄下のモデルを選び、依頼を送ります。
+[**Windows x64 セットアップ**](https://github.com/Nevaseme/codex-lite-gui/releases/latest/download/CodexLite-Setup.exe) · [ポータブル ZIP](https://github.com/Nevaseme/codex-lite-gui/releases/latest/download/CodexLite-windows-x64-portable.zip) · [リリース一覧と SHA-256](https://github.com/Nevaseme/codex-lite-gui/releases)
+
+1. Codex は `codex`、Gemini は Antigravity CLI の `agy` を用意し、使いたいサービスにログインします。
+2. セットアップ後はスタートメニューの「Codex Lite」から起動します。ポータブル版は ZIP 全体を展開して `CodexLite.exe` を開きます。
+3. 作業フォルダーとモデルを選び、依頼を送ります。
+
+Windows のコード署名はありません。[インストール、起動時の更新、前の版への復元](docs/distribution.ja.md)をご覧ください。
 
 ## よく使う設定
 

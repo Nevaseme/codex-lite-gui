@@ -2,12 +2,12 @@
 
 [はじめに戻る](../README.md) · [プロジェクト](#プロジェクトの整理) · [モデルの選択](#モデル欄で-codex-と-gemini-を使う) · [スマホ接続](#スマホからの利用) · [ビルド](#ビルド) · [検証](#検証)
 
-Windows 11 x64 向けの軽量な Codex クライアント。Rust と GPUI で画面を描画し、既存の Codex CLI で会話を実行します。非公式の個人用開発版です。
+Windows 11 x64 向けの軽量な Codex クライアント。Rust と GPUI で画面を描画し、既存の Codex CLI で会話を実行します。OpenAI 公式アプリとは別に開発された非公式クライアントです。
 
 ## 使い方
 
-1. このPCの起動先は `target/Lite/current/codex-lite-gui.exe` です。更新後も同じ場所から開けます。`codex-session.exe` は同じフォルダーに置きます。
-2. `codex-lite-gui.exe` を開き、作業フォルダーを選びます。最初の起動時はプラグインの読み込みに時間がかかることがあります。
+1. [配布版](distribution.ja.md)を導入し、利用するサービスの CLI でログインします。
+2. スタートメニューの「Codex Lite」を開き、作業フォルダーを選びます。ポータブル版では展開先の `CodexLite.exe`、開発ビルドでは `codex-lite-gui.exe` を開きます。[配布版の更新と復元](distribution.ja.md)も参照してください。最初の起動時はプラグインの読み込みに時間がかかることがあります。
 3. 「ファイル」→「設定」→「一般」で「最後の画面を閉じたとき」を選びます。
 
 | 動作 | 画面 | 作業の継続 | 再開 |
@@ -204,6 +204,8 @@ Lite のチャットでは、他のアプリについて「表示中のウィン
 Rust の MSVC ツールチェーン、Visual Studio の「C++ によるデスクトップ開発」、CMake、PowerShell 7 が必要です。リポジトリ直下で `./windows-lite/Build.ps1 -Jobs 2` を実行します。出力先は `target/Lite/build/default` です。Windows Background を含める場合は `target/Lite/build/background` を使います。初回は依存関係の取得にインターネット接続が必要です。
 
 ### 開発用の配布先を更新する
+
+この節はローカル開発用です。GitHub Releases への公開手順は[配布ガイド](distribution.ja.md#開発者向け)を参照してください。
 
 このリポジトリで検証済みの `SHA256SUMS` を含む配布フォルダーを用意したら、`./windows-lite/Publish.ps1 -Package <target 配下の配布フォルダー>` を実行します。起動先は `target/Lite/current/codex-lite-gui.exe` に固定されます。実行中のアプリや管理外のファイルがある場合は置き換えません。前回の配布物は `target/Lite/archive` に移し、同一の配布物なら何も変更しません。毎回の ZIP 作成は不要です。
 

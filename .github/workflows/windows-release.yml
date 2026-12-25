@@ -1,0 +1,88 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lite-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  binaries:
+    if: github.repository == 'Nevaseme/codex-lite-gui' && github.ref_type == 'tag'
+    uses: ./.github/workflows/windows-build.yml
+  verify:
+    needs: binaries
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: target/Lite/build/default
+      - name: Package Windows x64
+        shell: pwsh
+        run: ./windows-lite/distribution/Package.ps1 -Tag $env:GITHUB_REF_NAME
+      - name: Test install, upgrade, rollback and uninstall
+        shell: pwsh
+        run: ./windows-lite/distribution/Test.ps1 -Release target/Lite/release -Tag $env:GITHUB_REF_NAME
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-windows-x64
+          path: |
+            target/Lite/release/CodexLite-Setup.exe
+            target/Lite/release/CodexLite-windows-x64-portable.zip
+            target/Lite/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-windows-x64
+      - name: Verify release assets and publish atomically
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          files=(CodexLite-Setup.exe CodexLite-windows-x64-portable.zip SHA256SUMS.txt)
+          tr -d '\r' < SHA256SUMS.txt | sha256sum --strict -c -
+          cat > notes.md <<EOF
+          Windows 11 x64 用の非公式クライアントです。
+
+          - **通常版** は [CodexLite-Setup.exe](https://github.com/$GH_REPO/releases/download/$tag/CodexLite-Setup.exe) を実行し、スタートメニューの「Codex Lite」から起動します。
+          - **ポータブル版** は [ZIP](https://github.com/$GH_REPO/releases/download/$tag/CodexLite-windows-x64-portable.zip) をすべて展開し、CodexLite.exe を開きます。
+          - Codex CLI または Antigravity CLI が別途必要です。Windows のコード署名はありません。
+          - [更新と復元の手順](https://github.com/$GH_REPO/blob/$tag/docs/distribution.ja.md) · [変更履歴](https://github.com/$GH_REPO/blob/$tag/CHANGELOG.md)
+          EOF
+          if gh release view "$tag" --json isDraft > existing.json 2>/dev/null; then
+            jq -e '.isDraft == true' existing.json
+            gh release upload "$tag" --clobber "${files[@]}"
+          else
+            gh release create "$tag" --verify-tag --draft --title "Codex Lite $tag" --notes-file notes.md "${files[@]}"
+          fi
+          id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$id/assets" > assets.json
+          jq -e 'length == 3' assets.json
+          for file in "${files[@]}"; do
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+            jq -e --arg file "$file" --arg digest "$digest" 'any(.[]; .name == $file and .digest == $digest and .state == "uploaded")' assets.json
+          done
+          gh release edit "$tag" --draft=false --notes-file notes.md

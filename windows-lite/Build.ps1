@@ -50,7 +50,7 @@ try{
     Copy-Item -LiteralPath "$PSScriptRoot\target\release\codex-session.exe","$PSScriptRoot\Mobile.ps1","$PSScriptRoot\Agent.ps1","$PSScriptRoot\Measure.ps1","$root\LICENSE" -Destination $release
     # Standalone bundles do not include the repository's docs tree.
     $readme=Get-Content -LiteralPath "$root/README.md" -Raw
-    $readme=$readme -replace '\]\((docs/guide\.ja\.md|CHANGELOG\.md)', '](https://github.com/Nevaseme/codex-lite-gui/blob/main/$1'
+    $readme=$readme -replace '\]\((docs/guide\.ja\.md|docs/distribution\.ja\.md|CHANGELOG\.md)', '](https://github.com/Nevaseme/codex-lite-gui/blob/main/$1'
     Set-Content -LiteralPath "$release/README.md" -Value $readme -NoNewline -Encoding utf8
     if($WindowsBackground){
         Copy-Item -LiteralPath "$PSScriptRoot\background\target\release\windows-background-lite.exe" -Destination $release
