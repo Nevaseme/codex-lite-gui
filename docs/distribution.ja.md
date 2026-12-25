@@ -28,12 +28,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\CodexLite-Setup.exe
 
 ## 開発者向け
 
-`Cargo.toml` のワークスペース版、`Cargo.lock`、変更履歴を更新します。ローカルで v0.8.0 を検証する例です。
+`Cargo.toml` のワークスペース版、`Cargo.lock`、変更履歴を更新します。ローカルで v0.8.1 を検証する例です。
 
 ```powershell
 ./windows-lite/Build.ps1 -Jobs 2
-./windows-lite/distribution/Package.ps1 -Tag v0.8.0
-./windows-lite/distribution/Test.ps1 -Release target/Lite/release -Tag v0.8.0
+./windows-lite/distribution/Package.ps1 -Tag v0.8.1
+./windows-lite/distribution/Test.ps1 -Release target/Lite/release -Tag v0.8.1
 ```
 
 Windows 標準の .NET Framework 4.x の C# コンパイラーを使います。配布するのは標準ビルドです。個人の設定、認証、モデル、外部の Windows Background エンジン、任意の Kiro AOT バイナリは含めません。既存の MCP 設定はそのまま利用できます。

@@ -4,11 +4,14 @@ using System.Linq;
 using System.Diagnostics;
 using Microsoft.Win32;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
 
 internal static class Integration {
 #if TEST
-    internal static readonly string Home=Path.Combine(Environment.GetEnvironmentVariable("LITE_QA_INSTALL"),"program");
-    internal static readonly string Menu=Path.Combine(Environment.GetEnvironmentVariable("LITE_QA_INSTALL"),"menu");
+    internal static readonly string Home=Path.Combine(Environment.GetEnvironmentVariable("LITE_QA_INSTALL"),"試験 アプリ");
+    internal static readonly string Menu=Path.Combine(Environment.GetEnvironmentVariable("LITE_QA_INSTALL"),"スタート メニュー");
     internal static readonly string Entry=@"Software\CodexLiteTest\"+Path.GetFileName(Environment.GetEnvironmentVariable("LITE_QA_INSTALL"));
 #else
     internal static readonly string Home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","Codex Lite");
@@ -20,17 +23,59 @@ internal static class Integration {
         return String.Equals(root,Home,StringComparison.OrdinalIgnoreCase) &&
             File.Exists(Path.Combine(root,"installed"));
     }
+    // WScript.Shell can convert the shortcut path through the local code page.
+    // Use the wide Shell Link interface and IPersistFile for both save and readback.
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink {}
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int size,IntPtr findData,uint flags);
+        void GetIDList(out IntPtr pidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text,int size);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int size);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text,int size);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetHotkey(out short key);
+        void SetHotkey(short key);
+        void GetShowCmd(out int cmd);
+        void SetShowCmd(int cmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int size,out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path,int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path,uint reserved);
+        void Resolve(IntPtr hwnd,uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+    }
+    internal static void CheckLink(string path,string target,string arguments) {
+        var link=(IShellLinkW)new ShellLink();
+        try {
+            ((IPersistFile)link).Load(path,0);
+            var actual=new StringBuilder(32768);
+            var args=new StringBuilder(1024);
+            link.GetPath(actual,actual.Capacity,IntPtr.Zero,4);
+            link.GetArguments(args,args.Capacity);
+            Package.Require(String.Equals(actual.ToString(),target,StringComparison.OrdinalIgnoreCase) &&
+                args.ToString()==arguments,"ショートカットの検証に失敗しました。");
+        } finally { Marshal.FinalReleaseComObject(link); }
+    }
     static void Shortcuts() {
         Directory.CreateDirectory(Menu);
         Package.Plain(Menu);
-        dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell",true));
         foreach(var name in Links) {
             string path=Path.Combine(Menu,name);
-            dynamic shortcut=shell.CreateShortcut(path);
-            shortcut.TargetPath=Path.Combine(Home,Package.Launcher);
-            shortcut.Arguments=name==Links[0] ? "" : "--manage";
-            shortcut.WorkingDirectory=Home;
-            shortcut.Save();
+            string target=Path.Combine(Home,Package.Launcher);
+            string args=name==Links[0] ? "" : "--manage";
+            if(File.Exists(path))Package.Plain(path);
+            var link=(IShellLinkW)new ShellLink();
+            try {
+                link.SetPath(target);
+                link.SetArguments(args);
+                link.SetWorkingDirectory(Home);
+                ((IPersistFile)link).Save(path,true);
+            } finally { Marshal.FinalReleaseComObject(link); }
+            CheckLink(path,target,args);
         }
     }
     internal static void Refresh(string root) {
@@ -71,8 +116,21 @@ internal static class Integration {
         } finally {
             if(fresh && Directory.Exists(dir)) RemoveTree(dir);
         }
-        Shortcuts();
-        Refresh(Home);
+        try {
+            Shortcuts();
+            Refresh(Home);
+        } catch {
+            if(fresh) {
+                if(Directory.Exists(Menu)){
+                    Package.Plain(Menu);
+                    foreach(var item in Links)File.Delete(Path.Combine(Menu,item));
+                    Empty(Menu);
+                }
+                Registry.CurrentUser.DeleteSubKey(Entry,false);
+                RemoveTree(Home);
+            }
+            throw;
+        }
         using(Package.Lock(Home)) Package.Prune(Home);
     }
     // Never recurse through user data or remove anything outside the product file list.

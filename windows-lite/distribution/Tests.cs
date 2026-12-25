@@ -83,6 +83,8 @@ class DistributionTests {
             }
             string root=Integration.Home;
             Check(Integration.Installed(root) && Directory.GetFiles(Integration.Menu,"*.lnk").Length==2,"per-user install and shortcuts");
+            Integration.CheckLink(Path.Combine(Integration.Menu,"Codex Lite の管理.lnk"),Path.Combine(root,Package.Launcher),"--manage");
+            Console.WriteLine("PASS Unicode shortcut target and arguments");
             using(var key=Registry.CurrentUser.OpenSubKey(Integration.Entry))Check(key!=null && key.GetValue("DisplayVersion").ToString()==args[1],"application registration");
             Package.Verify(Boot.Folder(root,args[1]),args[1]);
             Tests(root);
