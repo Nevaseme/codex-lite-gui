@@ -66,6 +66,7 @@ actions!(
         ShowAbout,
         ShowFeedback,
         CheckForUpdates,
+        ManageLite,
         OpenDocumentation,
         OpenChangelog,
         OpenTroubleshooting,
@@ -93,6 +94,23 @@ pub(crate) fn init(cx: &mut App) {
         None,
     )]);
     cx.on_action(|_: &ShowAbout, cx| cx.defer(about::open));
+    #[cfg(windows)]
+    cx.on_action(|_: &ManageLite, cx| {
+        // Always look beside this executable. A project directory or PATH must
+        // never be allowed to provide a program to run for an update.
+        let opened = std::env::current_exe().ok().is_some_and(|exe| {
+            let manager = exe.with_file_name("LiteMaintenance.exe");
+            manager.is_file()
+                && std::process::Command::new(&manager)
+                    .current_dir(manager.parent().unwrap())
+                    .arg("--manage")
+                    .spawn()
+                    .is_ok()
+        });
+        if !opened {
+            cx.open_url("https://github.com/Nevaseme/codex-lite-gui/releases/latest");
+        }
+    });
     cx.on_action(|_: &ToggleDebugPanel, cx| cx.defer(features::debug::toggle_panel));
     cx.bind_keys([
         KeyBinding::new("secondary-shift-v", PasteAndMatchStyle, None),

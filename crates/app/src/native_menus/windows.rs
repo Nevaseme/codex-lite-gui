@@ -162,6 +162,7 @@ pub(super) fn attach(root: Div, thread: bool) -> Div {
                     "System status",
                     Box::new(OpenSystemStatus),
                 ),
+                ("更新と復元…", "Updates and recovery…", Box::new(ManageLite)),
                 (concat!("Codex Lite について  v", env!("CARGO_PKG_VERSION")), "About", Box::new(ShowAbout)),
             ],
         );
