@@ -875,6 +875,30 @@ mod tests {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
 
+        // NewWindow calls open_primary, which otherwise reconnects to a real
+        // Windows session and saves window state in the user's profile. Keep
+        // the override private to this test, including when tests run in parallel.
+        #[cfg(windows)]
+        if std::env::var_os("LITE_NEW_WINDOW_TEST_CHILD").is_none() {
+            let home = tempfile::tempdir().expect("create an isolated window profile");
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "windows::tests::new_window_action_opens_an_additional_home_window",
+                    "--nocapture",
+                ])
+                .env("LITE_NEW_WINDOW_TEST_CHILD", "1")
+                .env("CODEX_HOME", home.path())
+                .env("LOCALAPPDATA", home.path())
+                .env("APPDATA", home.path())
+                .env("TMP", home.path())
+                .env("TEMP", home.path())
+                .status()
+                .expect("start isolated window test");
+            assert!(result.success(), "isolated window test failed");
+            return;
+        }
+
         // Replay the recorded app-server transcript so the primary window becomes
         // ready; only a ready Root renders the main tree that binds NewWindow.
         let recorded = std::fs::read_to_string(

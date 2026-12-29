@@ -54,6 +54,21 @@ fn main() {
                 std::fs::write(&path, saved).unwrap();
                 json!({"status":"ok"})
             }
+            "plugin/installed" if std::env::var_os("LITE_QA_SLOW_APPS").is_some() => {
+                json!({"marketplaces":[{"name":"qa", "plugins":[{"id":"sample@qa","name":"sample",
+                    "interface":{"displayName":"QA-Sample","shortDescription":"Only for the offline fixture"},
+                    "installed":true,"enabled":true}]}],"marketplaceLoadErrors":[]})
+            }
+            "app/list" if std::env::var_os("LITE_QA_SLOW_APPS").is_some() => {
+                let marker = std::path::PathBuf::from(std::env::var_os("LITE_QA_SLOW_APPS").unwrap());
+                std::fs::write(&marker, "pending").unwrap();
+                for _ in 0..200 {
+                    if marker.with_extension("release").exists() { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                std::fs::write(&marker, "ready").unwrap();
+                json!({"data":[],"nextCursor":null})
+            }
             "plugin/installed" => json!({"marketplaces":[]}),
             "thread/start" | "turn/start" | "thread/read"
                 if std::env::var_os("LITE_MODELS").is_some() =>

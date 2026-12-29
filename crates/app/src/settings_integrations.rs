@@ -203,16 +203,33 @@ impl Root {
         });
         let operation = action.clone();
         let generation = self.settings_integrations.read(cx).identity_generation;
+        // The local startup-mode buttons write only Lite preferences. They can
+        // work before MCP discovery, app pages, icons and skills have finished.
+        let (preview_tx, preview_rx) = async_channel::bounded(1);
+        let preview = (cfg!(windows) && self.host_id == "local" && !bridge.is_acp()
+            && matches!(&action, Action::Refresh) && cached_plugins.is_null())
+            .then_some(preview_tx);
         let read = cx.background_spawn(async move {
             let result = execute(&bridge, host.as_ref(), &operation, &roots, &configuration).await;
             let snapshot = if oauth.is_none() {
-                Some(load(&bridge, host.as_ref(), &cached_plugins, cached_gates).await)
+                Some(load(&bridge, host.as_ref(), &cached_plugins, cached_gates, preview).await)
             } else {
                 None
             };
             (result, snapshot)
         });
         self.settings_integration_task = Some(cx.spawn(async move |this, cx| {
+            if let Ok(preview) = preview_rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.settings_integrations.update(cx, |state, cx| {
+                        if state.identity_generation == generation && state.pending {
+                            state.hidden_plugins = preview.hidden_plugins;
+                            state.plugins = preview.plugins;
+                            cx.notify();
+                        }
+                    });
+                });
+            }
             let (result, snapshot) = read.await;
             this.update(cx, |this, cx| {
                 if this.settings_integrations.read(cx).identity_generation != generation {
@@ -512,11 +529,36 @@ fn loaded(result: Result<Value>) -> Load<Arc<Value>> {
     }
 }
 
+struct PluginPreview {
+    plugins: Load<Arc<Value>>,
+    hidden_plugins: Arc<HashSet<String>>,
+}
+
+// This is a settings-only copy. MCP controls use server status and file
+// handlers consume tools with file entrypoints. Tool schemas belong to the CLI.
+fn compact_server_statuses(value: &mut Value) {
+    for row in value.get_mut("data").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(tools) = row.get_mut("tools").and_then(Value::as_object_mut) {
+            tools.retain(|_, tool| {
+                if !tool["_meta"]["openai/ui"]["entrypoints"].as_array()
+                    .is_some_and(|list| list.iter().any(|item| item["type"] == "file")) {
+                    return false;
+                }
+                if let Some(fields) = tool.as_object_mut() {
+                    fields.retain(|key, _| matches!(key.as_str(), "name" | "title" | "annotations" | "_meta"));
+                }
+                true
+            });
+        }
+    }
+}
+
 async fn load(
     bridge: &Bridge,
     host: &dyn Host,
     cached_plugins: &Value,
     cached_gates: Option<(Arc<Value>, Arc<HashSet<String>>)>,
+    preview: Option<async_channel::Sender<PluginPreview>>,
 ) -> Snapshot {
     let (evaluations, hidden_plugins) = cached_gates.unwrap_or_else(|| {
         let evaluations = Arc::new(read_bootstrap(host).unwrap_or_default());
@@ -540,15 +582,25 @@ async fn load(
     let configuration = bridge
         .request("config/read", json!({"includeLayers":true}))
         .await;
-    let servers = paged(
+    let mut plugins: Result<Value> = bridge
+        .request("plugin/installed", json!({"cwds":roots}))
+        .await;
+    if let Some(tx) = preview {
+        let list = match &plugins {
+            Ok(value) => Load::Ready(Arc::new(value.clone())),
+            Err(error) => Load::Failed(error.to_string()),
+        };
+        let _ = tx.try_send(PluginPreview { plugins: list, hidden_plugins: hidden_plugins.clone() });
+    }
+    let mut servers = paged(
         bridge,
         "mcpServerStatus/list",
         json!({"detail":"toolsAndAuthOnly"}),
     )
     .await;
-    let mut plugins: Result<Value> = bridge
-        .request("plugin/installed", json!({"cwds":roots}))
-        .await;
+    if let Ok(statuses) = &mut servers {
+        compact_server_statuses(statuses);
+    }
     if let Ok(value) = &mut plugins {
         for marketplace in value["marketplaces"].as_array_mut().into_iter().flatten() {
             for plugin in marketplace["plugins"]
@@ -1085,6 +1137,22 @@ mod tests {
             eprintln!("{info}");
             std::process::exit(101);
         }));
+    }
+
+    #[test]
+    fn settings_keep_file_handlers_without_retaining_tool_schemas() {
+        let mut data = json!({"data":[{"name":"demo","authStatus":"notLoggedIn","tools":{
+            "read":{"inputSchema":{"description":"x".repeat(4096)}},
+            "viewer":{"title":"PDF", "inputSchema":{"description":"x".repeat(4096)},
+                      "_meta":{"ui":{"resourceUri":"ui://demo/pdf"},"openai/ui":{
+                        "entrypoints":[{"type":"file","extensions":["pdf"]}]}}}
+        }}]});
+        compact_server_statuses(&mut data);
+        let server=&data["data"][0];
+        assert_eq!(server["authStatus"],"notLoggedIn");
+        assert_eq!(server["tools"]["viewer"]["_meta"]["ui"]["resourceUri"],"ui://demo/pdf");
+        assert_eq!(server["tools"]["viewer"]["title"],"PDF");
+        assert!(data.to_string().len() < 1024, "unused MCP schema data kept in settings");
     }
 
     #[test]

@@ -152,10 +152,10 @@ impl Root {
                 return Resource::Ready(Vec::new());
             }
             let result = async {
-                let value: Value = bridge
+                let mut value: Value = bridge
                     .request("plugin/list", json!({"cwds":[cwd],"forceRefetch":force}))
                     .await?;
-                let mut marketplaces = plugins::marketplaces(&value);
+                let mut marketplaces = plugins::marketplaces(&mut value);
                 if let Some(category) = category {
                     let ids = plugin_category_ids(host.as_ref(), &category)?;
                     for marketplace in &mut marketplaces {

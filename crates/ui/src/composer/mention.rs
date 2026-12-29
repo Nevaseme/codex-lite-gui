@@ -214,9 +214,19 @@ fn request(
         .detach();
 }
 
-/// The mentionable plugins of a `plugin/list` result.
-fn plugin_hits(value: &Value) -> Vec<MentionHit> {
-    crate::screens::plugins::marketplaces(value)
+/// The composer only suggests installed plugins. Keep the legacy request
+/// for app-servers without plugin/installed, never for transient failures.
+async fn installed_plugins(bridge: &bridge::Bridge, params: Value) -> anyhow::Result<Value> {
+    match bridge.request("plugin/installed", &params).await {
+        Err(e) if e.downcast_ref::<bridge::RpcError>().is_some_and(|e| e.code == -32601) => {
+            bridge.request("plugin/list", params).await
+        }
+        result => result,
+    }
+}
+
+fn plugin_hits(mut value: Value) -> Vec<MentionHit> {
+    crate::screens::plugins::marketplaces(&mut value)
         .into_iter()
         .flat_map(|marketplace| marketplace.plugins)
         .filter(|plugin| plugin.visible() && plugin.installed() && plugin.enabled())
@@ -241,7 +251,7 @@ fn plugin_link(title: &str, id: &str) -> String {
 }
 
 impl Composer {
-    /// `plugin/list` for the Work home `Plugins` picker (`connectedPlugins`): the mentionable
+    /// Installed plugins for the Work home `Plugins` picker (`connectedPlugins`): the mentionable
     /// plugins. `None` without an app-server.
     pub fn connected_plugins(
         &self,
@@ -250,8 +260,8 @@ impl Composer {
         let bridge = self.bridge.clone()?;
         let params = json!({ "cwds": self.slash.search.roots });
         Some(cx.foreground_executor().spawn(async move {
-            let value = bridge.request::<_, Value>("plugin/list", params).await?;
-            Ok(plugin_hits(&value)
+            let value = installed_plugins(&bridge, params).await?;
+            Ok(plugin_hits(value)
                 .into_iter()
                 .map(|hit| ConnectedPlugin {
                     id: hit.id,
@@ -480,7 +490,7 @@ impl Composer {
         self.apps_start() + self.slash.search.apps.len()
     }
 
-    /// `plugin/list` once per `@` token, so installs since the last list show; the listed
+    /// Read installed plugins once per `@` token, so installs since the last list show; the listed
     /// plugins stay while it loads.
     fn load_plugins(&mut self, cx: &mut Context<Self>) {
         let Some(bridge) = self.bridge.clone() else {
@@ -491,12 +501,12 @@ impl Composer {
         }
         let params = json!({ "cwds": self.slash.search.roots });
         cx.spawn(async move |this, cx| {
-            let result = bridge.request::<_, Value>("plugin/list", params).await;
+            let result = installed_plugins(&bridge, params).await;
             this.update(cx, |this, cx| {
                 this.slash.search.plugins_loading = false;
                 match result {
-                    Ok(value) => this.slash.search.plugins = plugin_hits(&value),
-                    Err(error) => eprintln!("plugin/list: {error:#}"),
+                    Ok(value) => this.slash.search.plugins = plugin_hits(value),
+                    Err(error) => eprintln!("plugin/installed: {error:#}"),
                 }
                 if this.slash.open && this.slash.mention {
                     let selected = this.slash.selected;

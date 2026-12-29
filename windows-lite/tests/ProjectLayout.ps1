@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","MoveChat","Peer","Rapid","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff,[switch]$SharedRoots)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","MoveChat","Peer","Rapid","Mentions","PluginModes","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff,[switch]$SharedRoots)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -35,6 +35,7 @@ $env:APPDATA="$root/app"
 $env:CODEX_HOME="$root/home"
 $env:CODEX_GPUI_CWD=$root.FullName
 $env:CODEX_LITE_TRACE_METHODS='1'
+if($Navigation -in 'PluginModes','Mentions'){$env:LITE_QA_SLOW_APPS="$root/apps.wait"}
 if($SampleHandoff -or $CompactHandoff){
     $env:LITE_HANDOFF_PROBE=if(!$SampleHandoff){'overflow'}elseif($CompactHandoff){'compact'}else{'full'}
 }
@@ -844,6 +845,51 @@ try{
                 Invoke-TestClick '^Switch mode, current mode: ChatGPT$'
                 Invoke-TestClick '^Codex$'
                 $null=Get-TestRect '^QA-Alpha$'
+            }
+            Mentions {
+                $null=Get-TestRect '^QA-Alpha$'
+                foreach($ch in '@QA'.ToCharArray()){
+                    if($ui.HasExited -or [WindowSmoke]::Find($ui.Id) -ne $hwnd -or ![WindowSmoke]::PostMessage($hwnd,0x102,[int]$ch,1)){
+                        throw 'Test window changed'
+                    }
+                }
+                for($i=0;$i -lt 35;$i++){
+                    Start-Sleep -Milliseconds 100
+                    $trace=Get-Content "$root/methods.log" -Raw
+                    if($trace -match 'response plugin/(list|installed) '){break}
+                }
+                if($trace -match 'client \d+: "plugin/list"'){throw 'Composer requested the full catalog for a mention'}
+                if($trace -notmatch 'response plugin/installed '){throw 'Composer did not read the installed plugins'}
+                if($trace -match 'turn/start'){throw 'Unexpected model call'}
+                Write-Host 'Composer used the installed list without a full catalog request'
+            }
+            PluginModes {
+                # The installed list and local controls must work even if app/list stalls.
+                $timer=[Diagnostics.Stopwatch]::StartNew()
+                Invoke-TestClick '^(設定を開く|Open settings)$'
+                $null=Get-TestRect '^(一般|General)$'
+                Invoke-TestClick '^(プラグイン|Plugins)$'
+                $prefs=Join-Path $d 'host-settings.json'
+                try{
+                    for($i=0;$i -lt 65;$i++){
+                        if(Get-TestElements |Where-Object {$_.Current.Name -match '^QA-Sample (必要時のみ起動|On demand)$' -and !$_.Current.IsOffscreen}){break}
+                        Start-Sleep -Milliseconds 180
+                    }
+                    $null=Get-TestRect '^QA-Sample (必要時のみ起動|On demand)$'
+                    Write-Host "Plugin controls visible by $($timer.ElapsedMilliseconds) ms from opening Settings"
+                    foreach($pair in @(@('demand','必要時のみ起動|On demand'),@('off','無効|Off'),@('always','常時有効|Always'))){
+                        Invoke-TestClick ('^QA-Sample ('+$pair[1]+')$')
+                        $saved=Get-Content -LiteralPath $prefs -Raw|ConvertFrom-Json -AsHashtable
+                        if($saved['lite-plugin-modes']['sample@qa'] -ne $pair[0]){throw "Mode not saved: $($pair[0])"}
+                    }
+                    if((Test-Path -LiteralPath "$root/apps.wait") -and (Get-Content "$root/apps.wait") -eq 'ready'){throw 'Plugin controls waited for app/list'}
+                    Write-Host 'All three modes saved before app/list completed'
+                }finally{
+                    [IO.File]::WriteAllText("$root/apps.release",'release')
+                }
+                Start-Sleep -Milliseconds 600
+                $saved=Get-Content -LiteralPath $prefs -Raw|ConvertFrom-Json -AsHashtable
+                if($saved['lite-plugin-modes']['sample@qa'] -ne 'always'){throw 'Late response overwrote selected mode'}
             }
             Settings {
                 Invoke-TestClick '^(設定を開く|Open settings)$'

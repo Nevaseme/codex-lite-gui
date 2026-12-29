@@ -112,9 +112,10 @@ pub struct Marketplace {
     pub plugins: Vec<Arc<Plugin>>,
 }
 
-pub fn marketplaces(value: &Value) -> Vec<Marketplace> {
-    array(value, "marketplaces")
-        .iter()
+/// Move summaries into the cards: the remote catalog can exceed 250 MB.
+pub fn marketplaces(value: &mut Value) -> Vec<Marketplace> {
+    value.get_mut("marketplaces").and_then(Value::as_array_mut)
+        .into_iter().flatten()
         .map(|marketplace| {
             let name = string(marketplace, "name").to_owned();
             let path = marketplace["path"].as_str().map(str::to_owned);
@@ -122,11 +123,11 @@ pub fn marketplaces(value: &Value) -> Vec<Marketplace> {
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| path.is_none().then(|| name.clone()));
-            let plugins = array(marketplace, "plugins")
-                .iter()
+            let plugins = marketplace.get_mut("plugins").and_then(Value::as_array_mut)
+                .into_iter().flatten()
                 .map(|summary| {
                     Arc::new(Plugin {
-                        summary: summary.clone(),
+                        summary: summary.take(),
                         marketplace_name: name.clone(),
                         marketplace_path: path.clone(),
                         remote_marketplace_name: remote.clone(),
@@ -460,6 +461,19 @@ impl Render for Page {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn large_marketplace_entries_keep_their_allocations_and_source() {
+        let mut value = json!({"marketplaces":[{"name":"local","path":"C:/qa","plugins":[
+            {"id":"sample@qa","interface":{"shortDescription":"x".repeat(4096)}}]}]});
+        let original = value["marketplaces"][0]["plugins"][0]["interface"]["shortDescription"]
+            .as_str().unwrap().as_ptr();
+        let list = marketplaces(&mut value);
+        let item = &list[0].plugins[0];
+        assert_eq!(item.id(), "sample@qa");
+        assert_eq!(item.marketplace_path.as_deref(), Some("C:/qa"));
+        assert_eq!(item.description().as_ptr(), original, "duplicated large plugin metadata");
+    }
 
     #[test]
     fn policy_blocks_take_precedence_over_installed_state() {

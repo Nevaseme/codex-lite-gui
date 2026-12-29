@@ -86,7 +86,7 @@ pub struct FilesMenu {
 pub struct PluginsMenu {
     pub open: bool,
     search: Entity<Composer>,
-    /// `None` while the first `plugin/list` runs; a reload keeps the shown list.
+    /// `None` while the first `plugin/installed` runs; a reload keeps the shown list.
     pub load: Option<Result<Vec<ConnectedPlugin>, String>>,
     /// The `Connect plugins` submenu is open.
     pub connect_open: bool,
@@ -242,7 +242,7 @@ impl HomeMain {
         cx.notify();
     }
 
-    /// Opens or closes `Plugins` (`None` toggles); opening reads `plugin/list` again.
+    /// Opens or closes `Plugins` (`None` toggles) and refreshes installed plugins on open.
     pub fn set_plugins_menu(
         &mut self,
         open: Option<bool>,
