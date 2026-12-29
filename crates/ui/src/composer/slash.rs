@@ -333,6 +333,8 @@ pub(super) struct Slash {
     pub(super) sub: Option<Sub>,
     /// Home's projects for `/project`: label and root path.
     pub(super) projects: Vec<(SharedString, String)>,
+    pub(super) project_ids: Vec<String>,
+    pub(super) selected_project: Option<String>,
     /// The composer runs in the hotkey (Popout) window: `/new` and `/resume` replace `New chat`.
     pub(super) hotkey_window: bool,
     /// `/resume` rows: recent chats' id, title and project short name, newest first.
@@ -387,7 +389,7 @@ enum SubAction {
     Effort(String),
     Fork,
     ForkWorktree,
-    Project(String),
+    Project(usize, String),
     Resume(String),
     Review(Option<String>),
     ReviewCommit(String, String),
@@ -784,6 +786,29 @@ impl Composer {
     /// The projects `/project` offers on Home: label and root path.
     pub fn set_slash_projects(&mut self, projects: Vec<(SharedString, String)>) {
         self.slash.projects = projects;
+        self.slash.project_ids.clear();
+    }
+
+    pub fn set_project_ids(&mut self, ids: Vec<String>, selected: Option<String>) {
+        self.slash.project_ids = ids;
+        self.slash.selected_project = selected;
+    }
+
+    pub fn set_selected_project(&mut self, id: Option<String>) {
+        self.slash.selected_project = id;
+    }
+
+    pub fn selected_project_index(&self) -> Option<usize> {
+        let id = self.slash.selected_project.as_ref()?;
+        self.slash.project_ids.iter().position(|p| p == id)
+    }
+
+    pub fn project_action(&self, index: usize, root: String) -> Box<dyn gpui::Action> {
+        if let Some(id) = self.slash.project_ids.get(index) {
+            Box::new(crate::screens::sidebar::SelectProjectById(id.clone(),root))
+        } else {
+            Box::new(SelectProject(root))
+        }
     }
 
     pub fn slash_projects(&self) -> &[(SharedString, String)] {
@@ -977,11 +1002,12 @@ impl Composer {
                 .slash
                 .projects
                 .iter()
-                .map(|(label, root)| SubItem {
+                .enumerate()
+                .map(|(index, (label, root))| SubItem {
                     title: label.to_string(),
                     description: root.clone(),
                     icon: "folder",
-                    action: SubAction::Project(root.clone()),
+                    action: SubAction::Project(index, root.clone()),
                 })
                 .collect(),
         }
@@ -1287,8 +1313,8 @@ impl Composer {
             SubAction::ReviewCommit(sha, title) => cx.emit(SlashCommand::ReviewCommit(sha, title)),
             SubAction::Personality(name) => cx.emit(SlashCommand::Personality(name)),
             SubAction::Command(command) => cx.emit(command),
-            SubAction::Project(root) => {
-                window.dispatch_action(Box::new(SelectProject(root)), cx);
+            SubAction::Project(index,root) => {
+                window.dispatch_action(self.project_action(index,root), cx);
             }
             SubAction::Resume(id) => cx.emit(SlashCommand::Resume(id)),
         }

@@ -60,7 +60,18 @@ impl Bridge {
 
     /// One page of `thread/list` for `query`.
     pub async fn thread_list_page(&self, query: &ThreadListQuery) -> Result<ThreadListResponse> {
-        self.request("thread/list", query.params()).await
+        self.thread_list_page_after(query, None).await
+    }
+
+    /// All pages must use the same sort key, including after switching from local history to CLI.
+    pub async fn thread_list_page_after(
+        &self,
+        query: &ThreadListQuery,
+        cursor: Option<String>,
+    ) -> Result<ThreadListResponse> {
+        let mut params = query.params();
+        params["cursor"] = cursor.into();
+        self.request("thread/list", params).await
     }
 
     /// Every thread matching `query`, following `nextCursor`.

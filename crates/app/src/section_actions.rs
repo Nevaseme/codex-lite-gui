@@ -93,6 +93,7 @@ impl Root {
                         })
                         .max_by_key(|t| (Some(t.cwd.as_str()) == selected, t.updated_at))
                         .map(|t| t.cwd.clone());
+                self.state.selected_project_id = None;
                 self.state.project_root = cwd;
                 let project = self.state.project_root.as_deref().map(project_name);
                 self.home.update(cx, |home, cx| {

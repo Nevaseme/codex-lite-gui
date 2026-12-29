@@ -13,6 +13,7 @@ pub(crate) mod native;
 
 /// One item as the original passes it to `showContextMenu`: id, label, Electron accelerator,
 /// 16 px icon (its svg) and submenu. A separator has an empty label.
+#[derive(Clone, Copy)]
 pub(crate) struct Item {
     pub(crate) id: &'static str,
     pub(crate) label: &'static str,
@@ -71,6 +72,7 @@ impl Item {
 enum Row {
     Item(&'static Item),
     Section {
+        project: bool,
         id: SharedString,
         name: SharedString,
         checked: bool,
@@ -92,6 +94,7 @@ impl Row {
     fn id(&self) -> SharedString {
         match self {
             Row::Item(item) => item.id.into(),
+            Row::Section { project:true, id, .. } => format!("project-destination:{id}").into(),
             Row::Section { id, .. } => format!("{SECTION_PREFIX}{id}").into(),
         }
     }
@@ -374,7 +377,7 @@ const fn project_items(pin: Item) -> [Item; 8] {
 const PROJECT_ITEMS: [Item; 8] = project_items(PIN_PROJECT);
 const PINNED_PROJECT_ITEMS: [Item; 8] = project_items(UNPIN_PROJECT);
 
-const fn local_project_items(pin: Item) -> [Item; 10] {
+const fn local_project_items(pin: Item) -> [Item; 11] {
     let [pin, edit, up, sep, read, archive, sep2, remove] = project_items(pin);
     [pin, edit, up, Item {
         id: "move-project-down",
@@ -386,10 +389,22 @@ const fn local_project_items(pin: Item) -> [Item; 10] {
         icon: Some(include_bytes!("../../../../../assets/icons/folder.svg")),
         accelerator: None,
         submenu: &[],
-    }, sep, read, archive, sep2, remove]
+    }, Item {id:"reset-project-chat-order",label:"Sort chats by last update",icon:None,accelerator:None,submenu:&[]}, sep, read, archive, sep2, remove]
 }
-const LOCAL_ITEMS: [Item; 10] = local_project_items(PIN_PROJECT);
-const LOCAL_PINNED_ITEMS: [Item; 10] = local_project_items(UNPIN_PROJECT);
+const LOCAL_ITEMS: [Item; 11] = local_project_items(PIN_PROJECT);
+const LOCAL_PINNED_ITEMS: [Item; 11] = local_project_items(UNPIN_PROJECT);
+
+const MOVE_PROJECT: Item = Item {
+    id: "move-chat-project",
+    label: "Move to project",
+    icon: Some(include_bytes!("../../../../../assets/icons/folder.svg")),
+    accelerator: None,
+    submenu: &[Item {id:"no-project",label:"Remove from project",icon:None,accelerator:None,submenu:&[]}],
+};
+const THREAD_ITEMS: [Item; 15] = [
+    ITEMS[0],ITEMS[1],ITEMS[2],MOVE_PROJECT,ITEMS[3],ITEMS[4],ITEMS[5],ITEMS[6],
+    ITEMS[7],ITEMS[8],ITEMS[9],ITEMS[10],ITEMS[11],ITEMS[12],ITEMS[13],
+];
 
 impl HomeSidebar {
     pub(super) fn section_menu_open(&self, id: &str) -> bool {
@@ -414,6 +429,7 @@ impl HomeSidebar {
             Some(_) if self.local_projects => &LOCAL_ITEMS,
             Some(_) => &PROJECT_ITEMS,
             None if menu.section.is_some() => &SECTION_ITEMS,
+            None if self.local_projects && !self.chatgpt_surface() => &THREAD_ITEMS,
             None => &ITEMS,
         }
     }
@@ -531,7 +547,7 @@ impl HomeSidebar {
             "mark-thread-unread" if thread.is_some_and(|t| self.unread.iter().any(|u| u == t)) => {
                 "Mark as read"
             }
-            _ if self.menu.as_ref().is_some_and(|m| m.project.is_some()) => crate::ja::tr(item.label),
+            _ if self.local_projects || self.menu.as_ref().is_some_and(|m| m.project.is_some()) => crate::ja::tr(item.label),
             _ => item.label,
         }
         .into()
@@ -539,6 +555,17 @@ impl HomeSidebar {
 
     /// `parent`'s submenu; `Section` lists the custom sections above `New section…`.
     fn submenu(&self, parent: &'static Item) -> Vec<Row> {
+        if parent.id == "move-chat-project" {
+            let owner = self.menu.as_ref().and_then(|m|self.project_owners.get(&m.thread));
+            let mut rows: Vec<_> = self.projects.iter().map(|p| Row::Section {
+                project: true, id:p.id.clone(), name:p.label.clone(), checked:owner==Some(&p.id)
+            }).collect();
+            if owner.is_some() {
+                if !rows.is_empty() {rows.push(Row::Item(&SECTION_SEPARATOR));}
+                rows.push(Row::Item(&parent.submenu[0]));
+            }
+            return rows;
+        }
         if parent.id != "move-to-custom-section" {
             return parent.submenu.iter().map(Row::Item).collect();
         }
@@ -547,6 +574,7 @@ impl HomeSidebar {
             .sections
             .iter()
             .map(|section| Row::Section {
+                project: false,
                 id: section
                     .id
                     .strip_prefix("custom:")
@@ -647,7 +675,7 @@ impl HomeSidebar {
 
     fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.menu_items();
-        let enabled: [bool; ITEMS.len()] =
+        let enabled: [bool; THREAD_ITEMS.len()] =
             std::array::from_fn(|i| items.get(i).is_some_and(|item| self.item_enabled(item.id)));
         let submenu = self
             .menu
@@ -665,7 +693,9 @@ impl HomeSidebar {
             ("right", None) if !submenu.is_empty() => menu.sub = Some(Some(0)),
             ("enter" | "space", Some(Some(i))) => self.activate(&submenu[i].id(), window, cx),
             ("enter" | "space", None) => {
-                if let Some(i) = menu.active {
+                if !submenu.is_empty() {
+                    menu.sub = Some(Some(0));
+                } else if let Some(i) = menu.active {
                     self.activate(items[i].id, window, cx);
                 }
             }
@@ -692,6 +722,10 @@ impl HomeSidebar {
     /// shortcut: `Share` only closes the menu; the original uploads a shared snapshot through
     /// the ChatGPT backend, which this port has no client for yet.
     fn activate(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id=="move-chat-project" {
+            if let Some(menu)=self.menu.as_mut(){menu.active=Some(3);menu.sub=Some(None);cx.notify();}
+            return;
+        }
         if !self.item_enabled(id) {
             return;
         }
@@ -716,6 +750,7 @@ impl HomeSidebar {
             let command = match id {
                 "pin-project" => ProjectCommand::Pin(true),
                 "unpin-project" => ProjectCommand::Pin(false),
+                "reset-project-chat-order" => ProjectCommand::OrderChats(Vec::new()),
                 "pause-project" => ProjectCommand::Arrange { paused: true, target: None },
                 "move-project-up" | "move-project-down" if self.local_projects => {
                     let Some(row) = self.move_neighbor(&project, id == "move-project-down") else { return; };
@@ -744,6 +779,14 @@ impl HomeSidebar {
             return;
         }
         let thread = menu.thread;
+        if self.local_projects && let Some(target) = id.strip_prefix("project-destination:").or_else(|| (id=="no-project").then_some("")) {
+            if self.project_owners.get(&thread).is_none_or(|p| p.as_ref()!=target) {
+                window.dispatch_action(Box::new(super::projects::ProjectMenuAction {
+                    project:target.to_owned(),command:super::projects::ProjectCommand::MoveChat(thread)
+                }),cx);
+            }
+            return;
+        }
         let command = match id {
             "rename-thread" => {
                 return window.dispatch_action(Box::new(RenameThread(thread)), cx);
@@ -819,6 +862,7 @@ impl HomeSidebar {
                     d.aria_active_descendant().bg(hover)
                 })
                 .h(px(ROW))
+                .flex_none()
                 .px(px(8.))
                 .rounded(px(12.))
                 .flex()
@@ -865,7 +909,7 @@ impl HomeSidebar {
                         )
                     },
                 )
-                .child(text(self.label(&row), 13., 18.5714, 430., t.text).flex_1())
+                .child(text(self.label(&row), 13., 18.5714, 430., t.text).flex_1().min_w_0().truncate())
                 .when_some(item.and_then(Item::keys), |d, keys| {
                     d.child(text(keys, 12., 16., 430., t.text_tertiary))
                 })
@@ -911,7 +955,7 @@ impl HomeSidebar {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
         // The open submenu flies out at its parent row's top, right of the menu.
         let flyout = menu.sub.zip(menu.active).map(|(sub, parent)| {
-            let above: f32 = ITEMS[..parent]
+            let above: f32 = self.menu_items()[..parent]
                 .iter()
                 .map(|item| if item.is_separator() { SEPARATOR } else { ROW })
                 .sum();
@@ -921,7 +965,7 @@ impl HomeSidebar {
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     self.menu_rows(
-                        self.submenu(&ITEMS[parent]),
+                        self.submenu(&self.menu_items()[parent]),
                         sub,
                         |this, index, cx| {
                             if let Some(menu) = &mut this.menu {
@@ -932,6 +976,8 @@ impl HomeSidebar {
                         cx,
                     )
                     .id("thread-row-submenu")
+                    .max_h((window.viewport_size().height - px(18.)).min(px(440.)))
+                    .overflow_y_scroll()
                     .role(Role::Menu)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 )

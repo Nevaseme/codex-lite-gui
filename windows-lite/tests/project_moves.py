@@ -14,7 +14,60 @@ if home != base / "home" or not base.name.startswith("lite-layout-") or not (bas
 thread = "01a2a1ae-dc34-7a01-abd7-55b07299c182"
 index = home / "state_5.sqlite"
 
-if sys.argv[1] == "seed":
+def rpc(method, **params):
+    rid = str(uuid.uuid4())
+    peer.stdin.write(json.dumps(dict(method=method, params=params, id=rid)) + "\n")
+    peer.stdin.flush()
+    for line in peer.stdout:
+        result = json.loads(line)
+        if result.get("id") == rid:
+            if "error" in result:
+                raise RuntimeError(result["error"])
+            return result["result"]
+    raise RuntimeError("Missing response")
+
+if sys.argv[1] in ("peer-add", "peer-check"):
+    assert index.exists() and (home / ".codex-global-state.sqlite").exists()
+    peer=subprocess.Popen([os.environ["LITE_TEST_BUNDLED"], "app-server", "--listen", "stdio://"],
+                          cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf8",
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        rpc("initialize", clientInfo=dict(name="lite_qa",version="1.0"), capabilities=dict(experimentalApi=True))
+        peer.stdin.write(json.dumps(dict(method="initialized"))+"\n")
+        if sys.argv[1] == "peer-add":
+            new = rpc("project/create", name="QA-OtherProject", roots=[dict(path=str(base / "Alpha"))],
+                      idempotencyKey=str(uuid.uuid4()))["project"]["id"]
+            first = rpc("project/list")["data"]
+            if first[0]["id"] != new:
+                rpc("project/move",projectId=new,beforeProjectId=first[0]["id"])
+            # The bundled CLI writes the real index. Reproduce only the desktop's separate registration.
+            with sqlite3.connect(home/".codex-global-state.sqlite") as db:
+                def patch(key):
+                    return json.loads(db.execute("SELECT value FROM settings WHERE scope='global' AND key=?",(key,)).fetchone()[0])
+                rows=patch("local-projects")
+                aliases=patch("app-server-project-id-by-legacy-project-id-by-host")
+                rows["other"]=dict(id="other",name="QA-OtherProject",createdAt=1,updatedAt=1,rootPaths=[str(base/"Alpha")])
+                aliases["local:"+str(home)]["other"]=new
+                for k,v in [("local-projects",rows),("app-server-project-id-by-legacy-project-id-by-host",aliases),
+                            ("project-order",["other",*patch("project-order")])]:
+                    db.execute("UPDATE settings SET value=? WHERE key=? AND scope='global'",(json.dumps(v),k))
+            print("Created a second project using Alpha via the bundled CLI")
+        else:
+            other=next(p for p in rpc("project/list")["data"] if p["name"]=="QA-OtherProject")
+            chats=rpc("thread/list",limit=20,useStateDbOnly=True,sortKey="recency_at")["data"]
+            assert next(c for c in chats if c["id"]==thread)["projectId"]==other["id"]
+            queue=json.loads((home/".codex-lite-project-queue.json").read_text(encoding="utf8"))
+            if queue:
+                assert queue["thread-project-assignments"]["after"][thread]["projectId"]=="other"
+            else:
+                with sqlite3.connect((home/".codex-global-state.sqlite").as_uri()+"?mode=ro",uri=True) as db:
+                    links=db.execute("SELECT value FROM settings WHERE key='thread-project-assignments'").fetchone()[0]
+                    assert json.loads(links)[thread]["projectId"]=="other"
+            print("Bundled CLI confirmed the GUI move after restart. Desktop mapping verified.")
+    finally:
+        peer.stdin.close()
+        peer.wait(timeout=8)
+elif sys.argv[1] == "seed":
     if index.exists():
         raise RuntimeError("Profile must be new")
     (home / "config.toml").write_text(
@@ -24,17 +77,6 @@ if sys.argv[1] == "seed":
     peer = subprocess.Popen([os.environ["CODEX_BIN"], "app-server", "--listen", "stdio://"],
                             cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf8",
                             creationflags=subprocess.CREATE_NO_WINDOW)
-    def rpc(method, **params):
-        rid = str(uuid.uuid4())
-        peer.stdin.write(json.dumps(dict(method=method, params=params, id=rid)) + "\n")
-        peer.stdin.flush()
-        for line in peer.stdout:
-            result = json.loads(line)
-            if result.get("id") == rid:
-                if "error" in result:
-                    raise RuntimeError(result["error"])
-                return result["result"]
-        raise RuntimeError("Missing response")
     try:
         rpc("initialize", clientInfo=dict(name="lite_qa",version="1.0"), capabilities=dict(experimentalApi=True))
         peer.stdin.write('{"method":"initialized"}\n')
@@ -63,6 +105,20 @@ if sys.argv[1] == "seed":
             VALUES(?,?,1797984000,1797984000,'vscode','fixture',?,'QA-MoveChat','read-only','never','user',?)""",
             (thread,str(path),str(base / "Alpha"),projects["Alpha"]))
         db.execute("UPDATE threads SET preview='QA-MoveChat',name='QA-MoveChat' WHERE id=?", (thread,))
+    # A second chat in Alpha makes the manual-order test independent of history.
+    second="01a2a1ae-dc34-7a01-abd7-55b07299c183"
+    other=path.with_name(path.name.replace(thread,second))
+    other.write_text(path.read_text(encoding="utf8").replace(thread,second).replace("QA-MoveChat","QA-OtherChat")
+                     .replace("2026-12-23T00:00:", "2026-12-22T23:59:"),encoding="utf8")
+    # Match file/rollout timestamps and index order, including after CLI read repair.
+    os.utime(path, (1797984001, 1797984001))
+    os.utime(other, (1797983941, 1797983941))
+    with sqlite3.connect(index) as db:
+        db.execute("""INSERT INTO threads(id,rollout_path,created_at,updated_at,source,model_provider,cwd,title,
+            sandbox_policy,approval_mode,thread_source,project_id,preview,name)
+            SELECT ?,?,created_at-60,updated_at-60,source,model_provider,cwd,'QA-OtherChat',
+            sandbox_policy,approval_mode,thread_source,project_id,'QA-OtherChat','QA-OtherChat'
+            FROM threads WHERE id=?""",(second,str(other),thread))
     # A database row alone is insufficient. Validate visibility through the same CLI
     # that will serve the window, before trying any mouse input.
     peer=subprocess.Popen([os.environ["CODEX_BIN"],"app-server","--listen","stdio://"],

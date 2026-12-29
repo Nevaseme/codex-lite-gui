@@ -706,11 +706,12 @@ fn project_menu(
     }
     let query = menu.search.read(cx).field_text().trim().to_lowercase();
     let selected = composer.search_roots().first().cloned();
-    let matches: Vec<(SharedString, String)> = composer
+    let matches: Vec<_> = composer
         .slash_projects()
         .iter()
-        .filter(|(label, _)| label.to_lowercase().contains(&query))
-        .cloned()
+        .enumerate()
+        .filter(|(_, (label, _))| label.to_lowercase().contains(&query))
+        .map(|(index,(label,root))| (index,label.clone(),root.clone()))
         .collect();
     let hover = t.menu_item_hover;
     // cmdk highlights the first item, so it shows the hover fill and Enter activates it.
@@ -776,7 +777,7 @@ fn project_menu(
     }
     let enter = matches
         .first()
-        .map(|(_, root)| Box::new(super::sidebar::SelectProject(root.clone())) as Box<_>)
+        .map(|(i,_,root)| composer.project_action(*i,root.clone()))
         .or_else(|| actions.first().map(|action| action.3.boxed_clone()));
     let footer_first = matches.is_empty();
     let footer: Vec<_> = actions
@@ -806,8 +807,9 @@ fn project_menu(
             t.text_tertiary,
         ))
     } else {
-        div().children(matches.into_iter().enumerate().map(|(i, (label, root))| {
-            let checked = selected.as_ref() == Some(&root);
+        div().children(matches.into_iter().enumerate().map(|(i, (index,label, root))| {
+            let checked = composer.selected_project_index().map_or_else(|| selected.as_ref() == Some(&root), |v|v==index);
+            let action = composer.project_action(index,root);
             let close = close(owner);
             row("project-option", i, "folder", label, i == 0)
                 .child(
@@ -817,7 +819,7 @@ fn project_menu(
                 )
                 .on_click(move |_, window, cx| {
                     window
-                        .dispatch_action(Box::new(super::sidebar::SelectProject(root.clone())), cx);
+                        .dispatch_action(action.boxed_clone(), cx);
                     close(window, cx);
                 })
         }))

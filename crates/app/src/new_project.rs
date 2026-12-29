@@ -151,6 +151,7 @@ impl Root {
                     )
                     .await?;
                     if host_id == "local" {
+                        let project_id = project_id.clone();
                         cx.background_spawn(async move {
                             host.record_project_change(
                                 "edit",
@@ -160,27 +161,27 @@ impl Root {
                         })
                         .await?;
                     }
-                    sources.first().cloned().unwrap_or_default()
+                    (sources.first().cloned().unwrap_or_default(),Some(project_id))
                 } else if host_id == "local" {
                     cx.background_spawn(async move {
                         let roots: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
-                        host.create_project(&name, &roots, appearance, &threads)
+                        host.create_identified_project(&name, &roots, appearance, &threads)
                     })
                     .await?
                 } else {
-                    host::create_server_project(bridge, &name, &sources, appearance).await?
+                    (host::create_server_project(bridge, &name, &sources, appearance).await?,None)
                 };
                 Ok::<_, anyhow::Error>(root)
             }
             .await;
             this.update_in(cx, |this, window, cx| match result {
-                Ok(root) => {
+                Ok((root,id)) => {
                     if this.new_project.as_ref() == Some(&dialog) {
                         this.close_new_project(window, cx);
                     }
                     this.load_projects(cx);
                     if this.host_id == host_id && !root.is_empty() && !stay {
-                        this.select_project(root, window, cx);
+                        this.select_project_id(id, root, window, cx);
                     }
                 }
                 Err(error) => {

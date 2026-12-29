@@ -711,6 +711,12 @@ impl Root {
         if preparing_worktree {
             self.toast(Toast::info("Creating worktree…"), cx);
         }
+        let selected = self.state.selected_project_id.clone().filter(|id| {
+            let sidebar = self.sidebar.read(cx);
+            cfg!(windows) && self.host_id == "local" && mode == NewChatMode::Project &&
+            !preparing_worktree && (gemini || sidebar.indexed_project(id)) &&
+            sidebar.projects().iter().any(|p|p.id.as_ref()==id && !p.missing && p.root.as_deref()==Some(cwd.as_str()))
+        });
         let memory = self.new_chat_memory;
         let task = cx.spawn_in(window, async move |this, cx| -> Result<()> {
             let result = async {
@@ -751,6 +757,8 @@ impl Root {
                 params["developerInstructions"] = json!(workspace.instructions());
             }
             if let Some(prepared) = &prepared { prepared.apply(&mut params); }
+            let selected = selected.filter(|_|params["cwd"]==cwd);
+            if !gemini && let Some(id)=&selected { params["projectId"]=json!(id); }
             if mode == features::shortcuts::NewChatMode::Temporary {
                 params["ephemeral"] = json!(true);
             }
@@ -789,6 +797,32 @@ impl Root {
                 thread.preview = s.text.clone();
             }
             let id = thread.id.clone();
+            if let Some(project)=selected {
+                let record=host.clone();
+                let thread_id=id.clone();
+                let owner=project.clone();
+                let result=cx.background_executor().spawn(async move {
+                    if gemini {
+                        record.move_chat_to_project(&thread_id,&owner)
+                    } else {
+                        record.record_project_change("assign",&owner,&json!({"thread":thread_id}))
+                    }
+                }).await;
+                this.update(cx,|this,cx|{
+                    if let Err(error)=result {
+                        this.toast(Toast::danger(format!("会話の所属を確認してください。{error:#}")),cx);
+                    }
+                    if Arc::ptr_eq(&this.host,&host) {
+                        this.sidebar.update(cx,|sidebar,_|sidebar.mark_assigned(&id,&project));
+                        // Start the offline mirror retry even if this window stays focused.
+                        if !gemini && cx.try_global::<crate::host_settings::Settings>()
+                            .is_some_and(|s| s.read_all().get("lite-project-desktop-sync") == Some(&serde_json::Value::Bool(true)))
+                        {
+                            this.refresh_local_projects(cx);
+                        }
+                    }
+                })?;
+            }
             if let Some(workspace) = workspace {
                 let record = host.clone();
                 let thread_id = id.clone();

@@ -423,6 +423,11 @@ pub struct ArchiveThread(pub String);
 #[action(namespace = sidebar, no_json)]
 pub struct SelectProject(pub String);
 
+/// Path alone cannot identify a project when two projects share a workspace.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = sidebar, no_json)]
+pub struct SelectProjectById(pub String, pub String);
+
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = sidebar, no_json)]
 pub struct OpenRemoteProject(pub String, pub String);
@@ -765,7 +770,8 @@ impl HomeSidebar {
                 // Right insets in the 272 px row, so the label follows the panel's width.
                 let label_right = if project.worktree { 36. } else { 0. };
                 // A deleted or moved folder cannot host a chat.
-                let selectable = project.root.clone().filter(|_| !project.missing);
+                let selectable = project.root.clone().filter(|_| !project.missing)
+                    .map(|root| SelectProjectById(project.id.to_string(), root.to_string()));
                 let content = div()
                     .absolute()
                     .inset_0()
@@ -871,7 +877,7 @@ impl HomeSidebar {
                                         button.cursor_pointer().on_click(move |_, window, cx| {
                                             cx.stop_propagation();
                                             window.dispatch_action(
-                                                Box::new(SelectProject(root.to_string())),
+                                                Box::new(root.clone()),
                                                 cx,
                                             );
                                             window.dispatch_action(Box::new(crate::NewChat), cx);
@@ -921,7 +927,7 @@ impl HomeSidebar {
                     })
                     .when_some(selectable, |row, root| {
                         row.cursor_pointer().on_click(move |_, window, cx| {
-                            window.dispatch_action(Box::new(SelectProject(root.to_string())), cx)
+                            window.dispatch_action(Box::new(root.clone()), cx)
                         })
                     })
                     .when(project.missing, |row| {
@@ -942,6 +948,21 @@ impl HomeSidebar {
                         ))
                     });
                 let row = if self.local_projects {
+                    let id = project.id.clone();
+                    let expanded = project.expanded;
+                    let row = row.child(div().id("toggle-project-chats").absolute().left(px(2.)).top(px(2.))
+                        .size(px(26.)).flex().items_center().justify_center().cursor_pointer()
+                        .role(gpui::Role::Button)
+                        .aria_label(SharedString::from(format!("{} {}", if expanded { "折りたたむ" } else { "展開" },project.label)))
+                        .group_hover(project.id.clone(), |style| style.bg(theme.background_accent).rounded(px(6.)))
+                        .child(div().opacity(0.).group_hover(project.id.clone(), |style| style.opacity(1.))
+                            .child(icon(if expanded {"chevron-down"} else {"thread-chevron-right"},14.,color)))
+                        .on_click(move |_,window,cx| {
+                            cx.stop_propagation();
+                            window.dispatch_action(Box::new(projects::ProjectMenuAction {
+                                project:id.to_string(),command:projects::ProjectCommand::Expand(!expanded)
+                            }),cx);
+                        }));
                     projects::movable(row, project.id.clone(), project.label.clone(), index, false)
                 } else {
                     row
@@ -990,7 +1011,7 @@ impl HomeSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chats: Vec<_> = self.project_chats(project).collect();
+        let chats = self.ordered_chats(project);
         let mut shown = if self.projects_shown_all.contains(&project.id) {
             chats.len()
         } else {
@@ -1028,9 +1049,15 @@ impl HomeSidebar {
         } else {
             div().into_any_element()
         };
+        let ranks = (self.local_projects && cx.has_active_drag()).then(|| std::rc::Rc::new(
+            chats.iter().enumerate().map(|(i,row)|(row.0.clone(),i)).collect::<HashMap<_,_>>()
+        ));
         let rows: Vec<_> = chats[..shown]
-            .iter()
-            .map(|(id, label, _)| self.chat_row(id, label.clone(), PROJECT_INDENT, window, cx))
+            .iter().enumerate()
+            .map(|(pos,(id, label, _))| {
+                let row = self.chat_row(id, label.clone(), PROJECT_INDENT, window, cx);
+                self.chat_drop(row, project, id, pos, ranks.clone(), cx)
+            })
             .collect();
         div()
             .id(SharedString::from(format!("project-chats:{}", project.id)))

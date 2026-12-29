@@ -639,7 +639,7 @@ impl Bridge {
     }
 
     pub async fn thread_list(&self) -> Result<ThreadListResponse> {
-        let mut list:ThreadListResponse=self.request("thread/list", json!({})).await?;
+        let mut list = self.thread_list_page(&ThreadListQuery::default()).await?;
         if let Some(child)=self.gemini_child()
             && let Ok(mut other)=child.request_inner::<_,ThreadListResponse>("thread/list",json!({})).await
         {

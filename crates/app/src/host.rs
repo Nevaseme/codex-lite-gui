@@ -180,6 +180,10 @@ pub trait Host: Send + Sync {
         Ok(())
     }
 
+    fn save_project_view(&self, _id: &str, _expanded: Option<bool>, _order: Option<&[String]>) -> Result<()> {
+        bail!("This host cannot change the project view")
+    }
+
     fn move_chat_to_project(&self, _thread: &str, _id: &str) -> Result<()> {
         bail!("This host cannot move chats")
     }
@@ -212,6 +216,10 @@ pub trait Host: Send + Sync {
         _threads: &[(String, String)],
     ) -> Result<String> {
         bail!("creating a local project is unsupported by this host")
+    }
+
+    fn create_identified_project(&self,name:&str,roots:&[PathBuf],appearance:Option<Value>,threads:&[(String,String)]) -> Result<(String,Option<String>)> {
+        self.create_project(name,roots,appearance,threads).map(|root|(root,None))
     }
 
     /// `Pin`/`Unpin` on a project row: adds `id` to or drops it from `pinned-project-ids`.
@@ -1882,6 +1890,10 @@ impl Host for LocalHost {
         self.arrange_shared(id, pause, target)
     }
 
+    fn save_project_view(&self, id: &str, expanded: Option<bool>, order: Option<&[String]>) -> Result<()> {
+        self.save_view(id,expanded,order)
+    }
+
     fn move_chat_to_project(&self, thread: &str, id: &str) -> Result<()> {
         self.assign_chat(thread, id)
     }
@@ -2041,6 +2053,10 @@ impl Host for LocalHost {
         appearance: Option<Value>,
         threads: &[(String, String)],
     ) -> Result<String> {
+        self.create_identified_project(name, roots, appearance, threads).map(|p|p.0)
+    }
+
+    fn create_identified_project(&self,name:&str,roots:&[PathBuf],appearance:Option<Value>,threads:&[(String,String)]) -> Result<(String,Option<String>)> {
         let name = name.trim();
         let created = if roots.is_empty() {
             let folder = name.replace(['/', '\\', ':'], "-");
@@ -2073,7 +2089,7 @@ impl Host for LocalHost {
                 let (root,reply)=pollster::block_on(create_server_row(bridge, name, &paths, appearance))?;
                 registered = true;
                 if let Some(id)=reply["project"]["id"].as_str(){self.record_project_change("create",id,&reply)?;}
-                return Ok(root);
+                return Ok((root,reply["project"]["id"].as_str().map(str::to_owned)));
             }
             let threads: Vec<_> = threads
                 .iter()
@@ -2167,7 +2183,7 @@ impl Host for LocalHost {
                 state["selected-project"] = json!({"type": "local", "projectId": id});
                 Ok(true)
             })?;
-            Ok(paths.swap_remove(0))
+            Ok((paths.swap_remove(0),None))
         })();
         if !registered && result.is_err()
             && let Some(folder) = &created
@@ -2892,6 +2908,10 @@ impl Host for CloudHost {
         self.local.arrange_project(id, pause, target)
     }
 
+    fn save_project_view(&self, id: &str, expanded: Option<bool>, order: Option<&[String]>) -> Result<()> {
+        self.local.save_project_view(id,expanded,order)
+    }
+
     fn move_chat_to_project(&self, thread: &str, id: &str) -> Result<()> {
         self.local.move_chat_to_project(thread, id)
     }
@@ -2920,6 +2940,9 @@ impl Host for CloudHost {
         threads: &[(String, String)],
     ) -> Result<String> {
         self.local.create_project(name, roots, appearance, threads)
+    }
+    fn create_identified_project(&self,name:&str,roots:&[PathBuf],appearance:Option<Value>,threads:&[(String,String)]) -> Result<(String,Option<String>)> {
+        self.local.create_identified_project(name,roots,appearance,threads)
     }
 
     fn set_project_pinned(&self, id: &str, pinned: bool) -> Result<()> {

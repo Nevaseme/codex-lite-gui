@@ -8,6 +8,8 @@ pub enum ProjectCommand {
     Pin(bool),
     MarkRead,
     MoveChat(String),
+    Expand(bool),
+    OrderChats(Vec<String>),
     Archive,
     Arrange {
         paused: bool,
@@ -164,7 +166,11 @@ impl HomeSidebar {
             self.membership.sync_notice.clone().unwrap_or_default()
         };
         let control = focus::handle("refresh-local-projects", -1, window, cx);
-        let color = if status.is_empty() { cx.theme().text_tertiary } else { cx.theme().info_solid };
+        let color = if status.is_empty() {
+            cx.theme().text_tertiary
+        } else {
+            cx.theme().info_solid
+        };
         let button = focus::ring(
             div()
                 .id("refresh-local-projects")
@@ -174,18 +180,33 @@ impl HomeSidebar {
                 } else {
                     format!("プロジェクトを更新（{status}）")
                 })
-                .h(px(24.)).px(px(5.)).rounded(px(7.))
-                .cursor_pointer().flex().items_center().gap(px(4.))
+                .h(px(24.))
+                .px(px(5.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(4.))
                 .hover(|s| s.bg(cx.theme().ghost_hover))
-                .when(!status.is_empty(), |d| d.child(text(status, 11., 16., 450., color)))
+                .when(!status.is_empty(), |d| {
+                    d.child(text(status, 11., 16., 450., color))
+                })
                 .child(icon("diff-refresh", 14., color)),
-            &control, px(7.), px(0.), cx,
-        ).on_click(|_, window, cx| {
+            &control,
+            px(7.),
+            px(0.),
+            cx,
+        )
+        .on_click(|_, window, cx| {
             cx.stop_propagation();
             window.dispatch_action(Box::new(RefreshLocalProjects), cx)
         });
-        div().absolute().right(px(3.)).top(px(3.))
-            .child(tooltip(button, hint, None, Side::Top)).into_any_element()
+        div()
+            .absolute()
+            .right(px(3.))
+            .top(px(3.))
+            .child(tooltip(button, hint, None, Side::Top))
+            .into_any_element()
     }
 
     pub(super) fn paused_group(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -303,6 +324,8 @@ pub struct Membership {
     pub sync_notice: Option<String>,
     pub assignments: HashMap<String, Option<String>>,
     roots: Vec<(String, SharedString)>,
+    pub thread_orders: HashMap<String, Vec<String>>,
+    pub server_projects: HashSet<String>,
 }
 
 fn path_key(path: &str) -> String {
@@ -350,6 +373,98 @@ impl Membership {
 }
 
 impl HomeSidebar {
+    pub fn indexed_project(&self, id: &str) -> bool {
+        self.membership.server_projects.contains(id)
+    }
+
+    pub fn mark_assigned(&mut self, thread: &str, id: &str) {
+        self.membership
+            .assignments
+            .insert(thread.to_owned(), Some(id.to_owned()));
+        self.project_owners
+            .insert(thread.to_owned(), id.to_owned().into());
+    }
+
+    pub(super) fn ordered_chats<'a>(
+        &'a self,
+        project: &'a Project,
+    ) -> Vec<&'a (String, SharedString, i64)> {
+        let mut rows: Vec<_> = self.project_chats(project).collect();
+        if let Some(order) = self
+            .membership
+            .thread_orders
+            .get(project.id.as_ref())
+            .filter(|v| !v.is_empty())
+        {
+            let ranks: HashMap<_, _> = order
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.as_str(), i))
+                .collect();
+            rows.sort_by_key(|(id, _, _)| ranks.get(id.as_str()).copied());
+        }
+        rows
+    }
+
+    pub(super) fn chat_drop(
+        &self,
+        row: Stateful<Div>,
+        project: &Project,
+        thread: &str,
+        pos: usize,
+        ranks: Option<std::rc::Rc<HashMap<String, usize>>>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if !self.local_projects {
+            return row;
+        }
+        let id = project.id.clone();
+        let target = thread.to_owned();
+        row.drag_over::<ChatDrag>(move |style, drag, _, cx| {
+            let style = style.border_color(cx.theme().info_solid);
+            if ranks
+                .as_ref()
+                .and_then(|r| r.get(&drag.id))
+                .is_some_and(|idx| *idx < pos)
+            {
+                style.border_b_2()
+            } else {
+                style.border_t_2()
+            }
+        })
+        .on_drop(cx.listener(move |this, drag: &ChatDrag, window, cx| {
+            if drag.id == target {
+                return;
+            }
+            let Some(project) = this.projects.iter().find(|p| p.id == id) else {
+                return;
+            };
+            let mut order: Vec<_> = this
+                .ordered_chats(project)
+                .into_iter()
+                .map(|r| r.0.clone())
+                .collect();
+            let Some(pos) = order.iter().position(|v| v == &target) else {
+                return;
+            };
+            // Match project moves: after when dragging down, before when dragging up.
+            let command = if let Some(old) = order.iter().position(|v| v == &drag.id) {
+                order.remove(old);
+                order.insert(pos, drag.id.clone());
+                ProjectCommand::OrderChats(order)
+            } else {
+                ProjectCommand::MoveChat(drag.id.clone())
+            };
+            window.dispatch_action(
+                Box::new(ProjectMenuAction {
+                    project: id.to_string(),
+                    command,
+                }),
+                cx,
+            );
+        }))
+    }
+
     pub fn set_membership(&mut self, membership: Membership) {
         self.membership = membership;
     }

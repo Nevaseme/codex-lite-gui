@@ -1,6 +1,6 @@
 # Offline Windows test. All window messages are scoped to this test's own GUI.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","MoveChat","Rapid","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff)
+param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Fixture,[switch]$Inspect,[switch]$CheckWsl,[ValidateSet("","Chat","MoveChat","Peer","Rapid","Settings","Usage","Profile","Controls","Speed","Models","Provider","SignedOut","Resources")][string]$Navigation="",[string]$MetricFile,[string]$AgentFixture,[switch]$AgentOnly,[switch]$SinglePrompt,[switch]$ResumeTest,[switch]$AutoHistory,[switch]$LocalTranscript,[switch]$MeasureLocal,[ValidateRange(0,30000)][int]$SendDelayMs,[switch]$CheckIdle,[switch]$CompactHandoff,[switch]$SampleHandoff,[switch]$SharedRoots)
 $ErrorActionPreference='Stop'
 $running=Get-Process -Name codex-lite-gui,codex-gpui -ErrorAction SilentlyContinue
 if ($running | Where-Object {$_.Path -eq (Get-Item -LiteralPath "$Build/codex-lite-gui.exe").FullName}) {throw 'Test build already open'}
@@ -93,12 +93,32 @@ foreach ($key in 'Alpha','Beta','Gamma') {
 $shared="$env:CODEX_HOME/.codex-global-state.json"
 $overlay="$env:CODEX_HOME/.codex-lite-state.json"
 @{'local-projects'=$projects;'project-order'=@('Alpha','Beta','Gamma')} |ConvertTo-Json -Depth 8 |Set-Content -LiteralPath $shared -Encoding utf8NoBOM
-if($Navigation -eq 'MoveChat'){
+if($Navigation -in @('MoveChat','Peer')){
     $env:CODEX_SQLITE_HOME=$env:CODEX_HOME
     $env:OPENAI_API_KEY=$null
     $env:CODEX_API_KEY=$null
     python -B -X utf8 "$PSScriptRoot/project_moves.py" seed
     if($LASTEXITCODE){throw 'Synthetic project initialization failed'}
+}
+if($SharedRoots){
+    if($Navigation -ne 'Controls'){throw 'Use -SharedRoots with -Navigation Controls only'}
+    $env:LITE_PROJECT_PROBE='Beta'
+    $env:CODEX_SQLITE_HOME=$env:CODEX_HOME
+    @'
+import os, sqlite3
+from pathlib import Path
+p=Path(os.environ["CODEX_HOME"])
+assert p.parent.name.startswith("lite-layout-")
+with sqlite3.connect(p/"state_5.sqlite") as db:
+    db.executescript("""
+      CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT,position INTEGER,created_at_ms INTEGER,updated_at_ms INTEGER);
+      CREATE TABLE project_roots(project_id TEXT,position INTEGER,path TEXT);
+    """)
+    for pos,name in enumerate(("Alpha","Beta","Gamma")):
+        db.execute("INSERT INTO projects VALUES(?,?,?,1,1)",(name,"QA-"+name,pos))
+        db.execute("INSERT INTO project_roots VALUES(?,0,?)",(name,str(p.parent/("Alpha" if name=="Beta" else name))))
+'@|python -B -X utf8 -
+    if($LASTEXITCODE){throw 'Could not create shared roots'}
 }
 $hash=(Get-FileHash -LiteralPath $shared).Hash
 $ui=$null
@@ -402,12 +422,50 @@ try{
                 Write-Host 'Verified queued gestures, both menu directions, refresh and restart'
                 return
             }
+            Peer {
+                $null=Get-TestRect '^QA-MoveChat$'
+                if(Get-TestElements |Where-Object {$_.Current.Name -eq 'QA-OtherProject'}){throw 'Peer profile not empty'}
+                python -B -X utf8 "$PSScriptRoot/project_moves.py" peer-add
+                if($LASTEXITCODE){throw 'Peer create failed'}
+                Invoke-TestClick '^プロジェクトを更新$'
+                $null=Get-TestRect '^QA-OtherProject$'
+                Move-TestProject '^QA-MoveChat$' '^QA-OtherProject$'
+                Start-Sleep -Milliseconds 1400
+                Close-LayoutWindow
+                $cycle=2
+                Open-LayoutWindow
+                $row=Get-TestRect '^QA-OtherProject$'
+                $chat=Get-TestRect '^QA-MoveChat$'
+                if($chat.Y -le $row.Y -or $chat.Y -ge (Get-TestRect '^QA-Alpha$').Y){throw 'Moved chat did not stay in the new project after restart'}
+                python -B -X utf8 "$PSScriptRoot/project_moves.py" peer-check
+                if($LASTEXITCODE){throw 'Peer readback failed'}
+                return
+            }
             MoveChat {
                 $null=Get-TestRect '^QA-MoveChat$'
                 $rows=@(Get-TestElements|Where-Object {$_.Current.Name -match '^QA-(Alpha|Beta|Gamma)$'})
                 if($rows.Count -ne 3){throw "Duplicate or missing projects: $($rows.Count)"}
                 $before=Get-TestRect '^QA-MoveChat$'
                 if($before.Y -gt (Get-TestRect '^QA-Beta$').Y){throw 'Wrong initial membership'}
+                $other=Get-TestRect '^QA-OtherChat$'
+                if($other.Y -le $before.Y){
+                    Get-TestElements |Where-Object {$_.Current.Name -like 'QA-*'} |ForEach-Object {Write-Host $_.Current.Name $_.Current.BoundingRectangle}
+                    throw "Initial chat order is wrong: $before / $other"
+                }
+                Move-TestProject '^QA-MoveChat$' '^QA-OtherChat$'
+                if((Get-TestRect '^QA-OtherChat$').Y -ge (Get-TestRect '^QA-MoveChat$').Y){throw 'Move down failed'}
+                Invoke-TestClick '^折りたたむ QA-Alpha$'
+                $null=Get-TestRect '^展開 QA-Alpha$'
+                Close-LayoutWindow
+                $cycle=10
+                Open-LayoutWindow
+                Invoke-TestClick '^展開 QA-Alpha$'
+                $null=Get-TestRect '^折りたたむ QA-Alpha$'
+                if((Get-TestRect '^QA-OtherChat$').Y -ge (Get-TestRect '^QA-MoveChat$').Y){throw 'Manual order changed after restart'}
+                Invoke-TestClick '^QA-Alpha$' -Right
+                Invoke-TestClick '^会話を更新順に戻す$'
+                if((Get-TestRect '^QA-OtherChat$').Y -le (Get-TestRect '^QA-MoveChat$').Y){throw 'Reset manual order failed'}
+                Write-Host 'Verified manual chat order and collapse after restart, then reset to recent order'
                 Move-TestProject '^QA-MoveChat$' '^QA-Beta$'
                 Start-Sleep -Seconds 3
                 python -B -X utf8 "$PSScriptRoot/project_moves.py" check
@@ -445,6 +503,29 @@ try{
                     if($LASTEXITCODE){throw 'Disabled sync lost the assignment'}
                     Write-Host 'Disabled sync preserved the exact pending batch'
                 }
+                Invoke-TestClick '^QA-MoveChat$' -Right
+                Invoke-TestClick '^プロジェクトに移動$'
+                Invoke-TestClick '^プロジェクトから外す$'
+                Start-Sleep -Milliseconds 800
+                Close-LayoutWindow
+                $cycle=11
+                Open-LayoutWindow
+                $detached=Get-TestRect '^QA-MoveChat$'
+                if($detached.Y -le (Get-TestRect '^QA-Gamma$').Y){throw 'A detached chat reappeared under a project'}
+                Write-Host 'Verified context menu detach and restart without cwd reattachment'
+                Invoke-TestClick '^QA-MoveChat$' -Right
+                Invoke-TestClick '^プロジェクトに移動$'
+                $dest=Get-TestElements |Where-Object {$_.Current.Name -eq 'QA-Beta' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::MenuItem} |Select-Object -First 1
+                if(!$dest){throw 'Project menu target missing'}
+                $rect=$dest.Current.BoundingRectangle
+                $x=$rect.X+$rect.Width/2; $y=$rect.Y+$rect.Height/2
+                Send-TestMouse 0x200 0 $x $y
+                Send-TestMouse 0x201 1 $x $y
+                Send-TestMouse 0x202 0 $x $y
+                Start-Sleep -Milliseconds 950
+                $moved=Get-TestRect '^QA-MoveChat$'
+                if($moved.Y -le (Get-TestRect '^QA-Beta$').Y -or $moved.Y -ge (Get-TestRect '^QA-Gamma$').Y){throw 'Menu reassignment failed'}
+                Write-Host 'Verified reassignment from menu'
                 return
             }
             SignedOut {
@@ -728,6 +809,14 @@ try{
                 $cycle++
                 Open-LayoutWindow
                 $null=Get-TestRect '^QA-Alpha$'
+                if($SharedRoots){
+                    Invoke-TestClick '^QA-Beta$'
+                    Close-LayoutWindow
+                    $cycle++
+                    Open-LayoutWindow
+                    $state=Get-Content -LiteralPath "$d/state.json" -Raw|ConvertFrom-Json
+                    if($state.selected_project_id -ne 'Beta' -or $state.project_root -ne "$root\Alpha"){throw 'Selection did not retain both project ID and shared folder'}
+                }
                 function Send-HomeKey($kind,$code,$arg) {
                     if($ui.HasExited -or [WindowSmoke]::Find($ui.Id) -ne $hwnd -or ![WindowSmoke]::PostMessage($hwnd,$kind,$code,$arg)){
                         throw 'Test window changed'
@@ -739,6 +828,10 @@ try{
                 for($i=0;$i -lt 30 -and !(Test-Path "$root/permission.turn");$i++){Start-Sleep -Milliseconds 200}
                 if(!(Test-Path "$root/permission.thread") -or !(Test-Path "$root/permission.turn")){
                     throw 'Expected both thread/start and turn/start with :read-only'
+                }
+                if($SharedRoots){
+                    if((Get-Content -LiteralPath "$root/permission.project" -Raw) -ne 'Beta'){throw 'Wrong project ID on start'}
+                    Write-Host 'Selected Beta with shared Alpha folder. Verified Beta in thread/start after restart'
                 }
                 Write-Host 'New conversation and first turn both sent :read-only'
 

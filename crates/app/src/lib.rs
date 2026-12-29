@@ -359,6 +359,7 @@ pub struct State {
     pub theme: ThemeSetting,
     pub confirm_before_close: ConfirmBeforeClose,
     pub project_root: Option<String>,
+    pub selected_project_id: Option<String>,
     pub zoom: f32,
     /// The Recents header's `Chat sidebar options` choices.
     pub chat_options: ui::screens::sidebar::ChatOptions,
@@ -381,6 +382,7 @@ impl Default for State {
             theme: ThemeSetting::System,
             confirm_before_close: ConfirmBeforeClose::default(),
             project_root: None,
+            selected_project_id: None,
             zoom: 1.,
             chat_options: Default::default(),
             prompt_history: Vec::new(),
@@ -793,6 +795,7 @@ impl Root {
         ensure!(!bridge.is_closed(), "thread host is disconnected");
         if host_id != "local" {
             state.path = None;
+            state.selected_project_id = None;
             state.project_root = None;
         }
         let events = bridge.subscribe_async();
@@ -2322,7 +2325,32 @@ impl Root {
             .collect();
         self.refresh_automation_editor_options(Some(&projects), cx);
         let composer = self.home.read(cx).composer.clone();
-        composer.update(cx, |composer, _| composer.set_slash_projects(choices));
+        let selected = self.state.selected_project_id.clone();
+        let ids = projects.iter().filter(|p| !p.missing && p.root.is_some()).map(|p|p.id.to_string()).collect();
+        composer.update(cx, |composer, _| {
+            composer.set_slash_projects(choices);
+            composer.set_project_ids(ids, selected.clone());
+        });
+        if self.host_id == "local" && let Some(id) = selected.as_deref() {
+            if let Some(project) = projects.iter().find(|p|p.id.as_ref()==id && !p.missing && p.root.is_some()) {
+                if let Some(root) = &project.root {
+                    self.state.project_root = Some(root.to_string());
+                    self.home.update(cx, |home,cx| {
+                        home.project = Some(project.label.clone());
+                        home.composer.update(cx, |c,cx|c.set_search_roots(project.roots.iter().map(ToString::to_string).collect(),cx));
+                        cx.notify();
+                    });
+                }
+            } else {
+                self.state.selected_project_id = None;
+                self.state.project_root = None;
+                self.home.update(cx,|home,cx|{
+                    home.project=None;
+                    home.composer.update(cx, |c,cx| {c.set_selected_project(None);c.set_search_roots(Vec::new(),cx);});
+                    cx.notify();
+                });
+            }
+        }
         self.show_projects(Ok(projects.as_slice()), cx);
         let local = self.host_id == "local";
         self.sidebar.update(cx, |sidebar, cx| {
@@ -2480,12 +2508,23 @@ impl Root {
     /// Makes `root` the folder new chats start in (`thread/start` cwd) and shows it on Home.
     /// Open chats keep the cwd they were started in.
     fn select_project(&mut self, root: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_project_id(None,root,window,cx);
+    }
+
+    fn select_project_id(&mut self, id: Option<String>, root: String, window: &mut Window, cx: &mut Context<Self>) {
         self.qa_work_started = true;
         self.new_chat_section = None;
+        let id = id.filter(|_|cfg!(windows) && self.host_id=="local");
+        let project = self.sidebar.read(cx).projects().iter().find(|p|
+            Some(p.id.as_ref())==id.as_deref() && p.root.as_deref()==Some(root.as_str()));
+        let label = project.map(|p|p.label.clone()).unwrap_or_else(||project_name(&root));
+        let roots = project.map(|p|p.roots.iter().map(ToString::to_string).collect()).unwrap_or_else(||vec![root.clone()]);
+        self.state.selected_project_id=id.clone();
         self.home.update(cx, |home, cx| {
-            home.project = Some(project_name(&root));
+            home.project = Some(label);
             home.composer.update(cx, |composer, cx| {
-                composer.set_search_roots(vec![root.clone()], cx);
+                composer.set_selected_project(id);
+                composer.set_search_roots(roots, cx);
             });
             cx.notify();
         });
@@ -2504,6 +2543,8 @@ impl Root {
             cx.notify();
         });
         self.state.project_root = None;
+        self.state.selected_project_id = None;
+        self.home.read(cx).composer.clone().update(cx,|c,_|c.set_selected_project(None));
         hotkey::refresh_home(self, cx);
         self.save(window, cx);
     }
@@ -3935,9 +3976,9 @@ impl Root {
         let bridge = self.bridge.clone();
         let task = cx.spawn(async move |this, cx| -> Result<()> {
             let page = bridge
-                .request::<_, ThreadListResponse>(
-                    "thread/list",
-                    json!({ "cursor": cursor, "limit": 10 }),
+                .thread_list_page_after(
+                    &bridge::ThreadListQuery { limit: Some(10), ..Default::default() },
+                    Some(cursor),
                 )
                 .await;
             this.update(cx, |this, cx| {

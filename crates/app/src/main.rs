@@ -56,6 +56,7 @@ fn main() {
         // Sessions belong to the running stdio child. Never restore a stale
         // thread or silently replace the workspace the user just selected.
         state.route = app::Route::Home;
+        state.selected_project_id = None;
         state.project_root = std::env::var("CODEX_GPUI_CWD")
             .ok()
             .filter(|p| !p.is_empty());

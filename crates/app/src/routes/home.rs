@@ -11,6 +11,9 @@ pub(super) fn actions(root: Div, cx: &mut Context<Root>) -> Div {
         .on_action(cx.listener(|this, a: &SelectProject, window, cx| {
             this.select_project(a.0.clone(), window, cx)
         }))
+        .on_action(cx.listener(|this, a: &ui::screens::sidebar::SelectProjectById, window, cx| {
+            this.select_project_id(Some(a.0.clone()),a.1.clone(),window,cx)
+        }))
         .on_action(cx.listener(|this, _: &ClearProject, window, cx| this.clear_project(window, cx)))
         .on_action(cx.listener(
             |this, project: &ui::screens::sidebar::OpenRemoteProject, _, cx| {
@@ -92,7 +95,9 @@ impl Root {
     pub(crate) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcut_state.new_chat_mode = features::shortcuts::NewChatMode::Project;
         self.home.update(cx, |home, cx| {
-            home.project = self.state.project_root.as_deref().map(project_name);
+            home.project = self.sidebar.read(cx).projects().iter().find(|p|
+                Some(p.id.as_ref()) == self.state.selected_project_id.as_deref() && p.root.as_deref() == self.state.project_root.as_deref()
+            ).map(|p|p.label.clone()).or_else(|| self.state.project_root.as_deref().map(project_name));
             cx.notify();
         });
         self.new_chat_section = None;
@@ -328,6 +333,7 @@ impl Root {
         let bridge = connections::bridge(&host, cx);
         let mut state = self.state.clone();
         state.path = None;
+        state.selected_project_id = None;
         state.project_root = None;
         state.route = Route::Home;
         cx.spawn(async move |this, cx| {

@@ -36,6 +36,12 @@ impl Root {
                     host.arrange_project(&id, paused, target.as_deref())
                 });
             }
+            ProjectCommand::Expand(expanded) => {
+                self.store_project(cx, move |host| host.save_project_view(&id, Some(expanded), None));
+            }
+            ProjectCommand::OrderChats(order) => {
+                self.store_project(cx, move |host| host.save_project_view(&id, None, Some(&order)));
+            }
             ProjectCommand::MoveChat(thread) => {
                 if self.host_id != "local" || !cfg!(windows) {
                     return;

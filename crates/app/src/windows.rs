@@ -814,6 +814,7 @@ pub(crate) fn actions(root: Div, cx: &mut Context<Root>) -> Div {
             theme: this.state.theme,
             confirm_before_close: this.state.confirm_before_close,
             project_root: this.state.project_root.clone(),
+            selected_project_id: this.state.selected_project_id.clone(),
             zoom: this.state.zoom,
             chat_options: this.state.chat_options.clone(),
             prompt_history: this.state.prompt_history.clone(),

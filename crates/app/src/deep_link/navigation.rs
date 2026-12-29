@@ -37,6 +37,7 @@ impl Root {
         } else if let Some(bridge) = crate::connections::bridge(host_id, cx) {
             let mut state = self.state.clone();
             state.path = None;
+            state.selected_project_id = None;
             state.project_root = None;
             state.route = Route::Home;
             let host_id = host_id.to_owned();

@@ -34,7 +34,7 @@ pub enum Event {
     Retry,
     Create,
     /// `Start new chat in project` (or a double click on the row): the project's root.
-    Open(SharedString),
+    Open(SharedString, SharedString),
     /// Actions ▸ `Edit project`: the project's id.
     Edit(SharedString),
 }
@@ -161,7 +161,7 @@ impl Page {
             .updated_at
             .map_or_else(|| "-".to_owned(), |at| compact_age(at, self.clock));
         // A deleted or moved folder cannot host a chat, as in the sidebar.
-        let open = project.root.clone().filter(|_| !project.missing);
+        let open = project.root.clone().filter(|_| !project.missing).map(|root| (id.clone(),root));
         let edit = project.id.clone();
         let menu_open = self.menu.as_ref() == Some(&project.id);
         div()
@@ -224,7 +224,7 @@ impl Page {
                         .when_some(open.clone(), |d, root| {
                             d.on_click(cx.listener(move |_, _, _, cx| {
                                 cx.stop_propagation();
-                                cx.emit(Event::Open(root.clone()));
+                                cx.emit(Event::Open(root.0.clone(),root.1.clone()));
                             }))
                         })
                         .when(open.is_none(), |d| d.opacity(0.4)),
@@ -257,7 +257,7 @@ impl Page {
             .when_some(open, |d, root| {
                 d.on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
                     if event.click_count() == 2 {
-                        cx.emit(Event::Open(root.clone()));
+                        cx.emit(Event::Open(root.0.clone(),root.1.clone()));
                     }
                 }))
             })

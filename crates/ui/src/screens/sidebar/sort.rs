@@ -132,10 +132,7 @@ impl HomeSidebar {
         (self.chatgpt_surface() || !chatgpt_chat)
             && (self.chat_options.show_projects
                 || self.chat_options.organize == Organize::List
-                || !self
-                    .projects
-                    .iter()
-                    .any(|p| p.root.as_ref().is_some_and(|root| cwd == Some(root))))
+                || !self.project_owners.contains_key(id))
     }
 
     /// `Show` ▸ `Project chats` is offered only while organized by project.

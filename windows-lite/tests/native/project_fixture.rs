@@ -108,6 +108,11 @@ fn main() {
                 let marker =
                     std::path::PathBuf::from(std::env::var_os("LITE_PERMISSION_PROBE").unwrap());
                 if request["method"] == "thread/start" {
+                    if let Ok(expected) = std::env::var("LITE_PROJECT_PROBE") {
+                        assert_eq!(p["projectId"], expected);
+                        assert_eq!(std::path::Path::new(p["cwd"].as_str().unwrap()).file_name().unwrap(), "Alpha");
+                        std::fs::write(marker.with_extension("project"), expected).unwrap();
+                    }
                     std::fs::write(marker.with_extension("thread"), "read").unwrap();
                     json!({"thread":{"id":"qa-read","model":"qa","modelProvider":"qa","cwd":p["cwd"],
                         "status":{"type":"idle"},"createdAt":1,"updatedAt":1,"preview":"","turns":[]},

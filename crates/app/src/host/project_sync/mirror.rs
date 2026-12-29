@@ -9,7 +9,16 @@ use ui::screens::sidebar::projects::ProjectSync;
 const QUEUE: &str = ".codex-lite-project-queue.json";
 const WAIT: &str = "公式版への反映を保留中です。公式版を完全終了すると自動で再試行します。";
 const DB: &str = ".codex-global-state.sqlite";
-const KEYS: &[&str] = &[PROJECTS, ALIASES, ORDER, LINKS, UNASSIGNED];
+const HOSTS: &str = "thread-project-membership-host-ids";
+const KEYS: &[&str] = &[
+    PROJECTS,
+    ALIASES,
+    ORDER,
+    LINKS,
+    UNASSIGNED,
+    THREAD_ORDER,
+    HOSTS,
+];
 const CONFLICT: &str = "公式版の登録内容が変わったため反映を保留しました";
 
 fn snapshot(db: &Connection) -> Result<Value> {
@@ -55,6 +64,51 @@ fn same_roots(a: &Value, b: &Value) -> bool {
 }
 
 fn change(state: &mut Value, host: &str, kind: &str, id: &str, input: &Value) -> Result<()> {
+    if matches!(kind, "assign" | "unassign") {
+        let thread = input["thread"]
+            .as_str()
+            .filter(|t| !t.is_empty() && !bridge::gemini::belongs(t))
+            .context("Invalid thread")?;
+        ensure!(state[HOSTS].is_null() || state[HOSTS].is_object(), CONFLICT);
+        ensure!(state[LINKS].is_null() || state[LINKS].is_object(), CONFLICT);
+        let prior = &state[LINKS][thread];
+        ensure!(prior.is_null() || prior["projectKind"] == "local", CONFLICT);
+        ensure!(
+            state[HOSTS][thread].is_null() || state[HOSTS][thread] == "local",
+            CONFLICT
+        );
+        if let Some(previous) = prior["projectId"].as_str().map(str::to_owned) {
+            ensure!(
+                state[PROJECTS][&previous]["chatGptBacking"].is_null()
+                    && !previous.starts_with("g-p-"),
+                CONFLICT
+            );
+            if let Some(ids) = state
+                .get_mut(THREAD_ORDER)
+                .and_then(|o| o.get_mut(&previous))
+                .and_then(|entry| entry.get_mut("threadIds"))
+                .and_then(Value::as_array_mut)
+            {
+                ids.retain(|v| v != thread);
+            }
+        }
+        if kind == "unassign" {
+            if let Some(links) = state[LINKS].as_object_mut() {
+                links.remove(thread);
+            }
+            if let Some(hosts) = state[HOSTS].as_object_mut() {
+                hosts.remove(thread);
+            }
+            if state[UNASSIGNED].is_null() {
+                state[UNASSIGNED] = json!([]);
+            }
+            let ids = state[UNASSIGNED].as_array_mut().context(CONFLICT)?;
+            if !ids.iter().any(|v| v == thread) {
+                ids.push(thread.into());
+            }
+            return Ok(());
+        }
+    }
     ensure!(!id.is_empty(), "Missing project id");
     let map = state[ALIASES][host]
         .as_object()
@@ -93,8 +147,23 @@ fn change(state: &mut Value, host: &str, kind: &str, id: &str, input: &Value) ->
                 if let Some(ids) = state[ORDER].as_array_mut() {
                     ids.retain(|v| v != key);
                 }
+                if let Some(orders) = state[THREAD_ORDER].as_object_mut() {
+                    orders.remove(key);
+                }
+                let mut removed = Vec::new();
                 if let Some(links) = state[LINKS].as_object_mut() {
-                    links.retain(|_, a| a["projectKind"] != "local" || a["projectId"] != key);
+                    links.retain(|thread, a| {
+                        if a["projectKind"] != "local" || a["projectId"] != key {
+                            return true;
+                        }
+                        removed.push(thread.clone());
+                        false
+                    });
+                }
+                if let Some(hosts) = state[HOSTS].as_object_mut() {
+                    for thread in removed {
+                        hosts.remove(&thread);
+                    }
                 }
             } else {
                 let row = &input["project"];
@@ -142,6 +211,24 @@ fn change(state: &mut Value, host: &str, kind: &str, id: &str, input: &Value) ->
             };
             ids.insert(offset, key.into());
         }
+        "order-chats" => {
+            let rows = input["threadIds"].as_array().context(CONFLICT)?;
+            ensure!(
+                rows.iter().all(|v| v
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && !bridge::gemini::belongs(s))),
+                CONFLICT
+            );
+            ensure!(
+                state[THREAD_ORDER].is_null() || state[THREAD_ORDER].is_object(),
+                CONFLICT
+            );
+            ensure!(
+                state[THREAD_ORDER][key].is_null() || state[THREAD_ORDER][key].is_object(),
+                CONFLICT
+            );
+            state[THREAD_ORDER][key]["threadIds"] = input["threadIds"].clone();
+        }
         "assign" => {
             let thread = input["thread"].as_str().context("Missing thread")?;
             ensure!(
@@ -154,6 +241,7 @@ fn change(state: &mut Value, host: &str, kind: &str, id: &str, input: &Value) ->
                 ids.retain(|v| v != thread);
             }
             state[LINKS][thread] = json!({"projectKind":"local","projectId":key});
+            state[HOSTS][thread] = json!("local");
         }
         _ => bail!("Unknown project change"),
     }
@@ -237,7 +325,60 @@ fn merged(current: &Value, plan: &Value) -> Result<Value> {
             out[key] = after.clone();
             continue;
         }
-        if matches!(key.as_str(), PROJECTS | LINKS) && current[key].is_object() {
+        // Two independent creates change both the host mapping and the order.
+        // Merge only new mappings. Never guess which legacy id should own an
+        // existing server id, even when project names or folders are identical.
+        if key == ALIASES {
+            for (host, entries) in after.as_object().context(CONFLICT)? {
+                if before[host] == *entries {
+                    continue;
+                }
+                ensure!(host.starts_with("local:"), CONFLICT);
+                let dest = out[key][host].as_object_mut().context(CONFLICT)?;
+                for (legacy, server) in entries.as_object().context(CONFLICT)? {
+                    if before[host][legacy] == *server {
+                        continue;
+                    }
+                    ensure!(
+                        before[host][legacy].is_null() && server == legacy.as_str(),
+                        CONFLICT
+                    );
+                    ensure!(dest.get(legacy).is_none_or(|id| id == server), CONFLICT);
+                    ensure!(
+                        !dest.iter().any(|(k, v)| k != legacy && v == server),
+                        CONFLICT
+                    );
+                    dest.insert(legacy.clone(), server.clone());
+                }
+            }
+        } else if key == ORDER {
+            // Only a prefix of new local projects is safe to combine with
+            // independent desktop changes. Concurrent reorders stay pending.
+            let old = if before.is_null() {
+                &[][..]
+            } else {
+                before.as_array().context(CONFLICT)?.as_slice()
+            };
+            let new = after.as_array().context(CONFLICT)?;
+            let added = new.strip_suffix(old).context(CONFLICT)?;
+            let now = current[key].as_array().context(CONFLICT)?;
+            let mut combined = Vec::new();
+            for entry in added {
+                let id = entry.as_str().context(CONFLICT)?;
+                ensure!(
+                    plan[PROJECTS]["before"][id].is_null()
+                        && plan[PROJECTS]["after"][id]["id"] == id,
+                    CONFLICT
+                );
+                if !now.contains(entry) {
+                    combined.push(entry.clone());
+                }
+            }
+            combined.extend_from_slice(now);
+            out[key] = Value::Array(combined);
+        } else if matches!(key.as_str(), PROJECTS | LINKS | THREAD_ORDER | HOSTS)
+            && current[key].is_object()
+        {
             let mut ids = HashSet::new();
             for obj in [before, after].into_iter().filter_map(Value::as_object) {
                 ids.extend(obj.keys());
@@ -259,6 +400,28 @@ fn merged(current: &Value, plan: &Value) -> Result<Value> {
     }
     // A project and its chat links are stored under different keys. A
     // concurrent edit to the other key must not leave a dangling assignment.
+    for (id, entry) in plan[THREAD_ORDER]["after"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if plan[THREAD_ORDER]["before"][id] != *entry {
+            ensure!(out[PROJECTS][id]["id"] == id.as_str(), CONFLICT);
+        }
+    }
+    for thread in plan[UNASSIGNED]["after"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !plan[UNASSIGNED]["before"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == thread))
+        {
+            ensure!(out[LINKS][thread].is_null(), CONFLICT);
+        }
+    }
     let links = &plan[LINKS];
     for (thread, row) in out[LINKS].as_object().into_iter().flatten() {
         if row["projectKind"] != "local" {
@@ -439,6 +602,77 @@ mod tests {
         assert!(apply(home, || false).is_err());
         assert_eq!(read_queue(home)?, plan);
         assert!(!home.join(DB).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn detach_and_order_preserve_unrelated_desktop_data() -> Result<()> {
+        let mut state = json!({
+            PROJECTS:{"old":{"id":"old","name":"A","rootPaths":["C:/a"]}},
+            ALIASES:{"local":{"old":"a"}},
+            LINKS:{"x":{"projectKind":"local","projectId":"old"}},
+            HOSTS:{"x":"local","remote":"remote"},
+            THREAD_ORDER:{"old":{"threadIds":["x","y"],"extra":42}}
+        });
+        change(&mut state, "local", "unassign", "", &json!({"thread":"x"}))?;
+        assert_eq!(state[UNASSIGNED], json!(["x"]));
+        assert!(state[LINKS]["x"].is_null());
+        assert_eq!(state[HOSTS], json!({"remote":"remote"}));
+        assert_eq!(state[THREAD_ORDER]["old"]["threadIds"], json!(["y"]));
+        assert!(
+            change(
+                &mut state,
+                "local",
+                "unassign",
+                "",
+                &json!({"thread":"remote"})
+            )
+            .is_err()
+        );
+        change(&mut state, "local", "assign", "a", &json!({"thread":"x"}))?;
+        change(
+            &mut state,
+            "local",
+            "order-chats",
+            "a",
+            &json!({"threadIds":["y","x"]}),
+        )?;
+        assert_eq!(state[UNASSIGNED], json!([]));
+        assert_eq!(state[LINKS]["x"]["projectId"], "old");
+        assert_eq!(
+            state[THREAD_ORDER]["old"],
+            json!({"threadIds":["y","x"],"extra":42})
+        );
+        assert!(merged(&state, &json!({UNASSIGNED:{"before":[],"after":["x"]}})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn independent_creates_survive_simultaneous_use_and_replay() -> Result<()> {
+        let projects = json!({"old":{"id":"old"}});
+        let before = json!({PROJECTS:projects, ORDER:["old"], ALIASES:{"local:h":{"old":"a"}}});
+        let mut lite = before.clone();
+        let mut official = before.clone();
+        for (state, id) in [(&mut lite, "b"), (&mut official, "c")] {
+            let row =
+                json!({"id":id,"name":id,"createdAt":1,"updatedAt":1,"roots":[{"path":"C:/same"}]});
+            change(state, "local:h", "create", id, &json!({"project":row}))?;
+        }
+        change(&mut lite, "local:h", "assign", "b", &json!({"thread":"t"}))?;
+        let mut plan = json!({});
+        for &k in KEYS {
+            if before[k] != lite[k] {
+                plan[k] = json!({"before":before[k],"after":lite[k]});
+            }
+        }
+        let both = merged(&official, &plan)?;
+        assert_eq!(both[ORDER], json!(["b", "c", "old"]));
+        assert_eq!(both[ALIASES]["local:h"], json!({"old":"a","b":"b","c":"c"}));
+        assert_eq!(both[LINKS]["t"]["projectId"], "b");
+        assert_eq!(both[PROJECTS]["c"], official[PROJECTS]["c"]);
+        assert_eq!(merged(&both, &plan)?, both);
+        official[ALIASES]["local:h"]["collision"] = json!("b");
+        assert!(merged(&official, &plan).is_err());
         Ok(())
     }
 

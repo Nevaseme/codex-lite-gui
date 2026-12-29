@@ -1,5 +1,6 @@
 //! Windows project view. Only the opt-in offline mirror can update desktop settings.
-//! Mutations go through app-server. Only pause, private ordering and Gemini links live here.
+//! Changes to Codex records go through app-server. Keep view preferences and
+//! the baseline for cross-client moves separate from the CLI's project data.
 use super::*;
 #[cfg(windows)]
 mod mirror;
@@ -12,7 +13,15 @@ const PRIVATE: &str = "lite-project-order";
 const LINKS: &str = "thread-project-assignments";
 const UNASSIGNED: &str = "projectless-thread-ids";
 const PINS: &str = "pinned-project-ids";
+const THREAD_ORDER: &str = "sidebar-project-thread-orders";
+const LOCAL_ORDER: &str = "lite-project-thread-orders";
+const EXPANDED: &str = "lite-project-expanded";
+const MOVES: &str = "lite-thread-moves";
 const FIELDS: &[&str] = &[
+    THREAD_ORDER,
+    LOCAL_ORDER,
+    EXPANDED,
+    MOVES,
     PROJECTS,
     ORDER,
     LINKS,
@@ -49,13 +58,21 @@ fn projection(path: &Path) -> Result<Value> {
 
 fn desktop(db: &Connection, state: &mut Value) -> Result<()> {
     let mut stmt = db.prepare("SELECT value FROM settings WHERE scope='global' AND key=?1")?;
-    for key in [PROJECTS, ORDER, LINKS, UNASSIGNED, PINS, ALIASES] {
+    for key in [
+        PROJECTS,
+        ORDER,
+        LINKS,
+        UNASSIGNED,
+        PINS,
+        ALIASES,
+        THREAD_ORDER,
+    ] {
         if let Some(value) = stmt
             .query_row([key], |r| r.get::<_, String>(0))
             .optional()?
         {
             state[key] = serde_json::from_str(&value)?;
-        } else if matches!(key, LINKS | UNASSIGNED | ORDER | PINS) {
+        } else if matches!(key, LINKS | UNASSIGNED | ORDER | PINS | THREAD_ORDER) {
             // A removed preference must not be resurrected from the legacy export.
             state[key] = Value::Null;
         }
@@ -140,6 +157,7 @@ fn server(db: &Connection, state: &mut Value, aliases: &Value) -> Result<bool> {
                 .push(root.into());
         }
     }
+    state["lite-server-projects"] = json!(order);
     // Keep desktop-only rows pending import. A mapped ID missing on the server was deleted.
     if let Some(local) = state[PROJECTS].as_object() {
         for (id, value) in local {
@@ -178,6 +196,10 @@ impl LocalHost {
     }
 
     pub(super) fn project_view(&self) -> Result<Value> {
+        self.project_view_for(None)
+    }
+
+    fn project_view_for(&self, moving: Option<&str>) -> Result<Value> {
         let mut state = projection(&self.home.join(".codex-global-state.json"))?;
         let lite = projection(&self.home.join(".codex-lite-state.json"))?;
         // Before v0.6 a single Lite edit captured the whole desktop list. Compare to the
@@ -237,6 +259,16 @@ impl LocalHost {
         {
             state[LINKS][id] = json!({"projectKind":"none"});
         }
+        if let Some(t) = moving {
+            state["lite-desktop-link"] = state[LINKS][t].clone();
+        }
+        // Retain the desktop values of threads that Lite has explicitly moved.
+        let before: Vec<_> = lite[MOVES]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(thread, record)| (thread, record, state[LINKS][thread].clone()))
+            .collect();
         let indexed = match open(&self.home.join("state_5.sqlite"))? {
             Some(db) => server(&db, &mut state, &aliases)?,
             None => false,
@@ -268,11 +300,33 @@ impl LocalHost {
                     })
             });
         }
+        let mut ranked = json!({});
+        for (id, entry) in state[THREAD_ORDER].as_object().into_iter().flatten() {
+            if entry["threadIds"].is_array() {
+                ranked[resolve(&aliases, id)] = entry["threadIds"].clone();
+            }
+        }
+        // An order saved in Lite overrides only the matching desktop revision.
+        let share_order = self.sync_order();
+        for (id, entry) in lite[LOCAL_ORDER].as_object().into_iter().flatten() {
+            if entry["ids"].is_array() && (entry["base"] == ranked[id] || !share_order) {
+                ranked[id] = entry["ids"].clone();
+            }
+        }
+        state[THREAD_ORDER] = ranked;
+        for (id, expanded) in lite[EXPANDED].as_object().into_iter().flatten() {
+            if expanded.is_boolean() {
+                state["electron-persisted-atom-state"][format!(
+                    "sidebar-project-expanded-v1-codex:{}",
+                    resolve(&aliases, id)
+                )] = expanded.clone();
+            }
+        }
         for key in [PINS, project_layout::KEY] {
             let source = lite.get(key).unwrap_or(&state[key]);
             state[key] = remap(source, &aliases).into();
         }
-        if !self.sync_order() || !synced {
+        if !share_order || !synced {
             if let Some(order) = lite
                 .get(PRIVATE)
                 .or_else(|| lite.get(ORDER))
@@ -282,7 +336,9 @@ impl LocalHost {
             }
         }
         for (thread, project) in lite["lite-chat-projects"].as_object().into_iter().flatten() {
-            if let Some(id) = project.as_str() {
+            if project == "" {
+                state[LINKS][thread] = json!({"projectKind":"none"});
+            } else if let Some(id) = project.as_str() {
                 state[LINKS][thread] =
                     json!({"projectKind":"local","projectId":resolve(&aliases,id)});
             }
@@ -296,7 +352,89 @@ impl LocalHost {
                     json!({"projectKind":"local","projectId":resolve(&aliases,id)});
             }
         }
+        // CLI clears project_id to SQL NULL. Keep an explicit "no project" so
+        // cwd inference cannot put the chat right back into its former project.
+        for (thread, record, desktop) in before {
+            let target = &record["target"];
+            if !target.is_string() {
+                continue;
+            }
+            if target == "" {
+                if record["base"] == desktop
+                    && (state[LINKS][thread] == desktop || state[LINKS][thread].is_null())
+                {
+                    state[LINKS][thread] = json!({"projectKind":"none"});
+                }
+            } else if desktop != record["base"]
+                && !desktop.is_null()
+                && state[LINKS][thread]["projectId"] == *target
+            {
+                // The desktop moved this thread later and the CLI still contains our old write.
+                state[LINKS][thread] = desktop;
+            }
+        }
         Ok(state)
+    }
+
+    pub(super) fn save_view(
+        &self,
+        id: &str,
+        expanded: Option<bool>,
+        order: Option<&[String]>,
+    ) -> Result<()> {
+        let mut mirror = None;
+        self.update_global_state(|overlay| {
+            for key in [EXPANDED, LOCAL_ORDER] {
+                ensure!(
+                    overlay[key].is_null() || overlay[key].is_object(),
+                    "プロジェクトの表示設定を読み取れません"
+                );
+            }
+            let state = self.project_view()?;
+            ensure!(
+                state[PROJECTS][id].is_object(),
+                "プロジェクトが変更されました"
+            );
+            if let Some(value) = expanded {
+                overlay[EXPANDED][id] = value.into();
+            }
+            if let Some(rows) = order {
+                let mut seen = HashSet::new();
+                ensure!(
+                    rows.iter()
+                        .all(|t| !t.is_empty() && seen.insert(t.as_str())),
+                    "会話順が不正です"
+                );
+                let mut ids = rows.to_vec();
+                if !ids.is_empty() {
+                    // Unloaded chats must survive moving one of the visible rows.
+                    ids.extend(
+                        state[THREAD_ORDER][id]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .filter(|t| seen.insert(t))
+                            .map(str::to_owned),
+                    );
+                }
+                let prior = &overlay[LOCAL_ORDER][id];
+                let base = if prior["ids"].is_array() && prior["ids"] == state[THREAD_ORDER][id] {
+                    prior["base"].clone()
+                } else {
+                    state[THREAD_ORDER][id].clone()
+                };
+                if self.sync_order() && !ids.iter().any(|t| bridge::gemini::belongs(t)) {
+                    mirror = Some(json!({"threadIds":ids}));
+                }
+                overlay[LOCAL_ORDER][id] = json!({"ids":ids,"base":base});
+            }
+            Ok(true)
+        })?;
+        if let Some(data) = mirror {
+            self.record_project_change("order-chats", id, &data)?;
+        }
+        Ok(())
     }
 
     pub(super) fn arrange_shared(&self, id: &str, pause: bool, target: Option<&str>) -> Result<()> {
@@ -346,12 +484,12 @@ impl LocalHost {
     }
 
     pub(super) fn assign_chat(&self, thread: &str, id: &str) -> Result<()> {
+        ensure!(!thread.is_empty(), "Invalid chat");
+        let state = self.project_view_for(Some(thread))?;
         ensure!(
-            !thread.is_empty() && !id.is_empty(),
-            "Invalid chat or project"
+            id.is_empty() || state[PROJECTS][id].is_object(),
+            "移動先が変更されました"
         );
-        let state = self.project_view()?;
-        ensure!(state[PROJECTS][id].is_object(), "移動先が変更されました");
         if bridge::gemini::belongs(thread) {
             return self.update_global_state(|state| {
                 state["lite-chat-projects"][thread] = id.into();
@@ -369,13 +507,46 @@ impl LocalHost {
                     json!({"threadId":thread,"projectId":id}),
                 )
                 .await?;
-            self.record_project_change("assign", id, &json!({"thread":thread}))
+            self.update_global_state(|overlay| {
+                ensure!(
+                    overlay[MOVES].is_null() || overlay[MOVES].is_object(),
+                    "会話の所属記録を読み取れません"
+                );
+                let base = state["lite-desktop-link"].clone();
+                overlay[MOVES][thread] = json!({"base":base,"target":id});
+                Ok(true)
+            })?;
+            self.record_project_change(
+                if id.is_empty() { "unassign" } else { "assign" },
+                id,
+                &json!({"thread":thread}),
+            )
         })
     }
 }
 
 pub(super) fn membership(state: &Value) -> Membership {
     let mut result = Membership::default();
+    result.server_projects.extend(
+        state["lite-server-projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    for (id, ids) in state[THREAD_ORDER].as_object().into_iter().flatten() {
+        let order: Vec<_> = ids
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if !order.is_empty() {
+            result.thread_orders.insert(id.clone(), order);
+        }
+    }
     for (thread, assignment) in state[LINKS].as_object().into_iter().flatten() {
         let project = match assignment["projectKind"].as_str() {
             Some("local") => assignment["projectId"].as_str(),

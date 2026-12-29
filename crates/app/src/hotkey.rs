@@ -844,6 +844,7 @@ fn changed(root: &mut Root, change: &Change, window: &mut Window, cx: &mut Conte
             options.root = project.clone();
             options.projectless = project.is_none();
             options.mode = Mode::Local;
+            root.state.selected_project_id = None;
             root.state.project_root = project.clone();
             if let Some(path) = project {
                 root.select_project(path.clone(), window, cx);

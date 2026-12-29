@@ -25,7 +25,7 @@ pub(super) fn page(root: &mut Root, window: &mut Window, cx: &mut Context<Root>)
             this.load_projects(cx)
         }
         Event::Create => this.open_new_project(window, cx),
-        Event::Open(root) => this.select_project(root.to_string(), window, cx),
+        Event::Open(id,root) => this.select_project_id(Some(id.to_string()),root.to_string(), window, cx),
         Event::Edit(id) => {
             let action = ProjectAction {
                 id: id.to_string(),

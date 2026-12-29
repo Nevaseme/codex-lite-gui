@@ -98,6 +98,7 @@ fn desktop_aliases_deletions_order_and_conflicts() -> anyhow::Result<()> {
             json!({"t":{"projectKind":"local","projectId":"old"}}),
         ),
         ("pinned-project-ids", json!(["old"])),
+        ("sidebar-project-thread-orders",json!({"old":{"threadIds":["u","t","not_loaded"]}})),
     ] {
         desktop.execute(
             "INSERT INTO settings VALUES('global',?1,?2)",
@@ -117,6 +118,21 @@ fn desktop_aliases_deletions_order_and_conflicts() -> anyhow::Result<()> {
     assert_eq!(rows[0].roots.len(), 2);
     assert_eq!(index.owner("t", "C:/two"), Some("p1"));
     assert!(rows[0].pinned);
+    assert!(index.server_projects.contains("p1"));
+    assert_eq!(index.thread_orders["p1"], ["u","t","not_loaded"]);
+    host.save_project_view("p1",Some(false),None)?;
+    host.save_project_view("p1",None,Some(&["t".into(),"u".into()]))?;
+    let (saved,_,links) = LocalHost::new(home).sidebar_projects()?;
+    assert!(!saved[0].expanded);
+    assert!(saved[1].expanded);
+    assert_eq!(links.thread_orders["p1"], ["t","u","not_loaded"]);
+    assert!(host.save_project_view("p1",None,Some(&["u".into(),"u".into()])).is_err());
+    desktop.execute("UPDATE settings SET value=?1 WHERE key='sidebar-project-thread-orders'",[json!({"old":{"threadIds":["not_loaded","u","t"]}}).to_string()])?;
+    assert_eq!(host.sidebar_projects()?.2.thread_orders["p1"],["not_loaded","u","t"]);
+    host.save_project_view("p1",Some(true),Some(&[]))?;
+    let (saved,_,links) = LocalHost::new(home).sidebar_projects()?;
+    assert!(saved[0].expanded);
+    assert!(!links.thread_orders.contains_key("p1"));
     // Desktop stored an alias. Lite unpins by server ID and must keep other pins.
     host.set_project_pinned("p2", true)?;
     assert!(host.sidebar_projects()?.0.iter().all(|p| p.pinned));
@@ -158,11 +174,17 @@ fn desktop_aliases_deletions_order_and_conflicts() -> anyhow::Result<()> {
 #[ignore = "Set LITE_TEST_CLI and LITE_TEST_BUNDLED to the two installed Codex executables"]
 fn dual_app_servers_on_an_isolated_profile() -> anyhow::Result<()> {
     use bridge::Bridge;
-    use serde_json::Value;
     use std::{os::windows::process::CommandExt, process::Command, sync::Arc};
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
-    fs::write(home.join("config.toml"), "analytics.enabled = false\n")?;
+    fs::write(home.join("config.toml"), r#"analytics.enabled = false
+model_provider = "fixture"
+model = "offline"
+[model_providers.fixture]
+name = "Offline fixture"
+base_url = "http://127.0.0.1:1/v1"
+requires_openai_auth = false
+"#)?;
     let start = |name: &str| -> anyhow::Result<_> {
         let mut cmd = Command::new(std::env::var(name)?);
         cmd.current_dir(home)
@@ -186,7 +208,7 @@ fn dual_app_servers_on_an_isolated_profile() -> anyhow::Result<()> {
     };
     let (a, _a) = start("LITE_TEST_CLI")?;
     let (b, _b) = start("LITE_TEST_BUNDLED")?;
-    let req = |b: &Bridge, m: &str, p: Value| pollster::block_on(b.request::<_, Value>(m, p));
+    let req = |b: &Bridge, m: &str, p: serde_json::Value| pollster::block_on(b.request::<_, serde_json::Value>(m, p));
     let host = LocalHost::new(home).with_bridge(a.clone());
     let roots = [home.join("alpha"), home.join("beta"), home.join("gamma")];
     for r in &roots {
@@ -197,6 +219,11 @@ fn dual_app_servers_on_an_isolated_profile() -> anyhow::Result<()> {
     assert_eq!(list["data"][0]["name"], "Lite");
     assert_eq!(list["data"][0]["roots"].as_array().unwrap().len(), 2);
     let one = list["data"][0]["id"].as_str().unwrap();
+    let duplicate = host.create_identified_project("Shared folder",&roots[..1],None,&[])?.1.unwrap();
+    assert_ne!(one,duplicate);
+    let started = req(&a,"thread/start",json!({"cwd":roots[0],"projectId":duplicate,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never"}))?;
+    assert_eq!(started["thread"]["projectId"],duplicate);
+    req(&b, "project/delete", json!({"projectId":duplicate}))?;
     let imported = req(
         &b,
         "project/import",
@@ -228,6 +255,11 @@ fn dual_app_servers_on_an_isolated_profile() -> anyhow::Result<()> {
         )?,
         two
     );
+    host.move_chat_to_project(thread,"")?;
+    assert_eq!(db.query_row("SELECT project_id FROM threads WHERE id=?1",[thread],|r|r.get::<_,Option<String>>(0))?,None);
+    assert_eq!(LocalHost::new(home).sidebar_projects()?.2.owner(thread,roots[0].to_str().unwrap()),None);
+    host.move_chat_to_project(thread,two)?;
+    assert_eq!(LocalHost::new(home).sidebar_projects()?.2.owner(thread,roots[0].to_str().unwrap()),Some(two));
     req(
         &b,
         "thread/metadata/update",
