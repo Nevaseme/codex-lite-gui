@@ -11,6 +11,7 @@ mod plugin_modes;
 mod plugin_tools;
 mod plugins;
 mod relay;
+mod tray;
 #[path = "../shared.rs"]
 mod shared;
 
@@ -178,7 +179,14 @@ fn serve() -> io::Result<()> {
                 if let Err(e) = client(stream, i + 1, &h) {
                     eprintln!("client {}: {e}", i + 1);
                 }
-                h.lock().unwrap().disconnect(i + 1);
+                let show = {
+                    let mut state = h.lock().unwrap();
+                    state.disconnect(i + 1);
+                    state.tray.detach(i + 1) && !state.ending
+                };
+                if show {
+                    tray::run(&h, i + 1);
+                }
             });
         }
     });
@@ -201,6 +209,8 @@ fn serve() -> io::Result<()> {
         }
     }
     // Only this process tree is part of the job. Leave other Codex processes alone.
+    let window = state.lock().unwrap().tray.take_window();
+    tray::remove(window);
     drop(state);
     let _ = child.kill();
     let _ = child.wait();
@@ -273,7 +283,12 @@ fn client(s: UnixStream, id: usize, h: &relay::Shared) -> io::Result<()> {
         }
         let _ = out.shutdown(std::net::Shutdown::Both);
     });
-    h.lock().unwrap().attach(id, tx, first["id"].clone());
+    {
+        let mut state = h.lock().unwrap();
+        if state.ending {return Ok(());}
+        state.tray.attach(id, first["params"]["clientInfo"]["name"].as_str());
+        state.attach(id, tx, first["id"].clone());
+    }
     let mut live = false;
     for line in lines {
         let frame: Value = serde_json::from_str(&line?)?;

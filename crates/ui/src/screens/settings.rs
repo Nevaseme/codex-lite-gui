@@ -1878,7 +1878,7 @@ impl SettingsPane {
                     #[cfg(windows)]
                     row(
                         "最後の画面を閉じたとき",
-                        Some("バックエンドのみを選ぶと画面のメモリを解放し、作業を継続します"),
+                        Some("「バックエンドのみ」は画面を終了し、バックエンドが動いている間だけトレイに表示します"),
                         self.segmented(
                             "host.lite-close",
                             "backend",

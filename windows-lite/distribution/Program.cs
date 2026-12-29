@@ -28,7 +28,7 @@ internal sealed class Program : Form {
     void Place(Control c,string text,int x,int y,int w,int h) {
         c.Text=text; c.SetBounds(x,y,w,h); Controls.Add(c);
     }
-    Program(string directory) {
+    Program(string directory, bool trayCheck=false) {
         root=directory;
         Text="Codex Lite";
         Font=new Font("Yu Gothic UI",10);
@@ -100,7 +100,7 @@ internal sealed class Program : Form {
                         found=candidate;
                         primary.Text="v"+found.Version+" に更新";
                         detail.Text="新しい安定版があります。サイズは約 "+Math.Ceiling(found.Size/1048576.0)+" MiB です。\n更新後も現在の作業は続きます。";
-                    } else detail.Text="新しい安定版はありません。";
+                    } else Reload("新しい安定版はありません。");
                 });
             } else {
                 await Work("ダウンロードと検証を行っています…",()=>candidate.Apply(root,
@@ -121,6 +121,7 @@ internal sealed class Program : Form {
             },()=>{automatic.Checked=false;Reload("起動先を変更しました。");});
         };
         Reload("設定と会話履歴は引き継がれます。");
+        if(trayCheck) Shown+=(s,e)=>primary.PerformClick();
         var notes=new LinkLabel();
         Place(notes,"リリース情報",434,22,105,27);
         notes.LinkClicked+=(s,e)=>OpenNotes();
@@ -138,7 +139,10 @@ internal sealed class Program : Form {
         primary.Text="更新を確認";
         secondary.Text=state.Length>1?"v"+state[1]+" に戻す":"リリース情報";
         version.Text=(Integration.Installed(root)?"インストール版":"ポータブル版")+"    /    起動先  v"+state[0];
-        detail.Text=text+"\n切り替えには「設定 → 一般」で「完全終了」を選び、作業終了後に閉じて CodexLite.exe から起動してください。";
+        bool previousRunning=state.Length>1 && Boot.Running(Boot.Folder(root,state[1]));
+        detail.Text=text+(previousRunning
+            ? "\n切り替えるには、作業後にトレイの Lite を右クリックして「完全終了」し、スタートメニューまたは CodexLite.exe から起動してください。"
+            : "");
     }
 #endif
     async Task Work(string message,Action work,Action done) {
@@ -196,7 +200,7 @@ internal sealed class Program : Form {
             if(mode=="--background"){Background(root);return 0;}
             if(mode=="--uninstall"){Integration.StartRemoval(root);return 0;}
             if(mode=="--verify"){Package.Verify(Boot.Root,Path.GetFileName(Boot.Root));return 0;}
-            Application.Run(new Program(root));
+            Application.Run(new Program(root,mode=="--tray-update"));
 #endif
             return 0;
         } catch(Exception e) {

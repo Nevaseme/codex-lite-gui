@@ -14,6 +14,21 @@ fn main() {
             "account/read" => {
                 json!({"account":null,"requiresOpenaiAuth":std::env::var_os("LITE_LOGIN_REQUIRED").is_some()})
             }
+            "remoteControl/status/read" if std::env::var_os("LITE_TRAY_TEST").is_some() => {
+                let marker=std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("tray-state");
+                let mode=std::fs::read_to_string(marker).unwrap_or_default();
+                match mode.as_str() {
+                    "busy" => {
+                        println!("{}",json!({"method":"turn/started","params":{"threadId":"tray-qa-12345678","turn":{"id":"t1"}}}));
+                        println!("{}",json!({"id":88,"method":"item/commandExecution/requestApproval",
+                            "params":{"threadId":"tray-qa-12345678","turnId":"t1","command":"test only"}}));
+                    }
+                    "done" => println!("{}",json!({"method":"turn/completed",
+                        "params":{"threadId":"tray-qa-12345678","turn":{"id":"t1"}}})),
+                    _ => {}
+                }
+                json!({"status":if mode=="remote" {"connected"} else {"disabled"}})
+            }
             "getAuthStatus" => json!({"requiresOpenaiAuth":false}),
             "account/rateLimits/read" => json!({"rateLimits":{
                 "primary":{"windowDurationMins":300,"usedPercent":27},

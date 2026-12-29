@@ -98,6 +98,7 @@ struct Call {
     opening_tools: Option<Box<str>>,
 }
 pub struct Hub {
+    pub(crate) tray: crate::tray::Presence,
     pub(crate) plugins: crate::plugins::Policy,
     pub(crate) tools: crate::chat_tools::Catalog,
     pub(crate) idle: crate::idle::Idle,
@@ -122,6 +123,7 @@ fn send(p: &Peer, v: &Value) -> bool {
 impl Hub {
     pub fn new(input: SyncSender<Value>) -> Self {
         Self {
+            tray: Default::default(),
             plugins: Default::default(),
             tools: Default::default(),
             idle: Default::default(),
@@ -341,7 +343,7 @@ impl Hub {
                 json!({"ok":true})
             }
             "status" | "quit" => {
-                json!({"pid":std::process::id(),"busy":self.busy(),"ready":self.init.as_ref().is_some_and(|r|r.get("result").is_some()),"clients":self.peers.len(),"running":self.active.len(),"pending":self.waiting.len(),"mobile":self.mobile.is_some(),"ok":action=="status"})
+                json!({"pid":std::process::id(),"busy":self.busy(),"ready":self.init.as_ref().is_some_and(|r|r.get("result").is_some()),"clients":self.peers.len(),"running":self.active.len(),"pending":self.waiting.len(),"mobile":self.mobile.is_some(),"tray":self.tray.visible(),"ok":action=="status"})
             }
             _ => json!({"ok":false}),
         }
